@@ -1,4 +1,3 @@
-
 package com.tuusuario.iptv.data
 
 import android.net.Uri
@@ -25,45 +24,35 @@ object RemoteSource {
         val cleanUrl = url.trim()
 
         if (!isValidPlaylistUrl(cleanUrl)) {
-            return RemoteDiagnostic(
-                httpCode = 0,
-                contentType = "",
-                bodyPreview = "",
-                channels = emptyList(),
+            return diagnostic(
                 message = "La dirección de la lista no es válida"
             )
         }
 
-        val connection = try {
-            (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20000
-                readTimeout = 30000
-                requestMethod = "GET"
-                instanceFollowRedirects = true
-
-                setRequestProperty(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 15) NovaIPTV/1.0"
-                )
-
-                setRequestProperty(
-                    "Accept",
-                    "application/json, application/x-mpegURL, audio/x-mpegurl, text/plain, */*"
-                )
-
-                setRequestProperty("Accept-Encoding", "identity")
-            }
-        } catch (e: Exception) {
-            return RemoteDiagnostic(
-                httpCode = 0,
-                contentType = "",
-                bodyPreview = "",
-                channels = emptyList(),
-                message = "No se pudo conectar: ${e.message ?: "error de conexión"}"
-            )
-        }
+        var connection: HttpURLConnection? = null
 
         try {
+            connection =
+                (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+
+                    connectTimeout = 20000
+                    readTimeout = 30000
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+
+                    setRequestProperty(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 15) NovaIPTV/1.0"
+                    )
+
+                    setRequestProperty(
+                        "Accept",
+                        "application/json, application/x-mpegURL, audio/x-mpegurl, text/plain, */*"
+                    )
+
+                    setRequestProperty("Accept-Encoding", "identity")
+                }
+
             val code = connection.responseCode
             val type = connection.contentType ?: "desconocido"
 
@@ -106,7 +95,7 @@ object RemoteSource {
                 (
                     format == "AUTO" &&
                     (
-                        type.contains("json", ignoreCase = true) ||
+                        type.contains("json", true) ||
                         body.startsWith("[") ||
                         body.startsWith("{")
                     )
@@ -115,9 +104,7 @@ object RemoteSource {
             val importedChannels = if (isJson) {
                 parseJson(body)
             } else {
-                com.tuusuario.iptv.parser.M3uParser
-                    .parseContent(body)
-                    .filter { isValidStreamUrl(it.url) }
+                parseM3u(body, cleanUrl)
             }
 
             val channels = importedChannels.distinctBy { it.id }
@@ -129,7 +116,7 @@ object RemoteSource {
                 isJson ->
                     "La respuesta es JSON, pero no contiene canales válidos"
 
-                !body.contains("#EXTINF", ignoreCase = true) ->
+                !body.contains("#EXTINF", true) ->
                     "La respuesta no parece una lista M3U válida"
 
                 else ->
@@ -145,25 +132,151 @@ object RemoteSource {
             )
 
         } catch (e: Exception) {
+
             return RemoteDiagnostic(
                 httpCode = -1,
                 contentType = "",
                 bodyPreview = "",
                 channels = emptyList(),
-                message = "Error al procesar la lista: ${e.message ?: "error desconocido"}"
+                message = "Error al procesar la lista: ${
+                    e.message ?: "error desconocido"
+                }"
             )
+
         } finally {
-            connection.disconnect()
+            connection?.disconnect()
         }
     }
 
+    // =====================================================
+    // PARSER M3U PROPIO
+    // =====================================================
+
+    private fun parseM3u(
+        raw: String,
+        playlistUrl: String
+    ): List<ChannelEntity> {
+
+        val result = mutableListOf<ChannelEntity>()
+
+        var channelName = ""
+        var channelGroup = "General"
+        var channelLogo: String? = null
+
+        val lines = raw
+            .removePrefix("\uFEFF")
+            .lines()
+
+        for (lineRaw in lines) {
+
+            val line = lineRaw.trim()
+
+            if (line.isBlank()) continue
+
+            if (line.startsWith("#EXTINF", true)) {
+
+                val comma = line.indexOf(',')
+
+                channelName = if (comma >= 0) {
+                    line.substring(comma + 1).trim()
+                } else {
+                    ""
+                }
+
+                channelGroup = extractAttribute(
+                    line,
+                    "group-title"
+                ) ?: "General"
+
+                channelLogo = extractAttribute(
+                    line,
+                    "tvg-logo"
+                )
+
+                continue
+            }
+
+            if (line.startsWith("#EXTGRP:", true)) {
+                channelGroup = line.substringAfter(":").trim()
+                continue
+            }
+
+            // Ignorar directivas M3U.
+            if (line.startsWith("#")) continue
+
+            // Nunca interpretar números o fechas como servidores.
+            val stream = normalizeStreamUrl(
+                line,
+                playlistUrl
+            )
+
+            if (!isValidStreamUrl(stream)) {
+                continue
+            }
+
+            val finalName = channelName.ifBlank {
+                Uri.parse(stream).lastPathSegment
+                    ?.substringBeforeLast(".")
+                    ?.ifBlank { "Canal sin nombre" }
+                    ?: "Canal sin nombre"
+            }
+
+            result.add(
+                ChannelEntity(
+                    id = "m3u-${stream.hashCode()}",
+                    name = finalName,
+                    url = stream,
+                    groupName = channelGroup.ifBlank { "General" },
+                    logo = channelLogo
+                )
+            )
+
+            channelName = ""
+            channelGroup = "General"
+            channelLogo = null
+        }
+
+        return result
+    }
+
+    // =====================================================
+    // EXTRAER ATRIBUTOS M3U
+    // =====================================================
+
+    private fun extractAttribute(
+        line: String,
+        attribute: String
+    ): String? {
+
+        val regex = Regex(
+            """(?:^|\s)$attribute\s*=\s*(?:"([^"]*)"|'([^']*)'|([^,\s]*))""",
+            RegexOption.IGNORE_CASE
+        )
+
+        val match = regex.find(line) ?: return null
+
+        return (
+            match.groupValues.getOrNull(1).orEmpty()
+                .ifBlank { match.groupValues.getOrNull(2).orEmpty() }
+                .ifBlank { match.groupValues.getOrNull(3).orEmpty() }
+            ).trim().takeIf { it.isNotBlank() }
+    }
+
+    // =====================================================
+    // JSON
+    // =====================================================
+
     private fun parseJson(raw: String): List<ChannelEntity> {
+
         val root = raw.trim()
 
         val array = when {
-            root.startsWith("[") -> JSONArray(root)
+
+            root.startsWith("[") ->
+                JSONArray(root)
 
             root.startsWith("{") -> {
+
                 val obj = JSONObject(root)
 
                 when {
@@ -186,6 +299,7 @@ object RemoteSource {
         val result = mutableListOf<ChannelEntity>()
 
         for (i in 0 until array.length()) {
+
             val item = array.optJSONObject(i) ?: continue
 
             val name = item.optString("name")
@@ -199,7 +313,7 @@ object RemoteSource {
                 .ifBlank { item.optString("link") }
                 .trim()
 
-            val stream = normalizeStreamUrl(rawStream)
+            val stream = normalizeStreamUrl(rawStream, "")
 
             if (name.isBlank() || !isValidStreamUrl(stream)) {
                 continue
@@ -230,46 +344,128 @@ object RemoteSource {
         return result
     }
 
-    private fun normalizeStreamUrl(raw: String): String {
+    // =====================================================
+    // NORMALIZAR DIRECCIONES
+    // =====================================================
+
+    private fun normalizeStreamUrl(
+        raw: String,
+        baseUrl: String
+    ): String {
+
         val value = raw.trim()
+            .removeSurrounding("\"")
+            .removeSurrounding("'")
 
         if (value.isBlank()) return ""
 
-        return when {
-            value.startsWith("//") -> "http:$value"
+        return try {
 
-            value.startsWith("http://", true) ||
+            when {
+
+                value.startsWith("http://", true) ||
                 value.startsWith("https://", true) -> value
 
-            value.contains("://") -> value
+                value.startsWith("//") -> {
+                    val scheme = Uri.parse(baseUrl).scheme ?: "http"
+                    "$scheme:$value"
+                }
 
-            value.contains("/") && (
-                value.substringBefore("/").contains(".") ||
-                value.substringBefore("/").matches(Regex("""\d{1,3}(\.\d{1,3}){3}(:\d+)?"""))
-            ) -> "http://$value"
+                value.startsWith("/") && baseUrl.isNotBlank() -> {
+                    val base = Uri.parse(baseUrl)
+                    "${base.scheme}://${base.encodedAuthority}$value"
+                }
 
-            else -> value
+                value.contains("://") -> ""
+
+                baseUrl.isNotBlank() &&
+                    (value.contains("/") || value.contains(".")) -> {
+                    URL(URL(baseUrl), value).toString()
+                }
+
+                else -> ""
+            }
+
+        } catch (_: Exception) {
+            ""
         }
     }
+
+    // =====================================================
+    // VALIDAR LISTAS
+    // =====================================================
 
     private fun isValidPlaylistUrl(value: String): Boolean {
+        return isValidHttpUrl(value)
+    }
+
+    // =====================================================
+    // VALIDAR TRANSMISIONES
+    // =====================================================
+
+    private fun isValidStreamUrl(value: String): Boolean {
+        return isValidHttpUrl(value)
+    }
+
+    private fun isValidHttpUrl(value: String): Boolean {
+
         return try {
-            val uri = Uri.parse(value)
-            (uri.scheme == "http" || uri.scheme == "https") &&
-                !uri.host.isNullOrBlank()
+
+            val uri = Uri.parse(value.trim())
+
+            val scheme = uri.scheme?.lowercase()
+            val host = uri.host?.lowercase()
+
+            if (scheme != "http" && scheme != "https") {
+                return false
+            }
+
+            if (host.isNullOrBlank()) {
+                return false
+            }
+
+            // Rechazar hosts numéricos incompletos como "2026".
+            val validHost = when {
+
+                host == "localhost" -> true
+
+                host.matches(
+                    Regex("""\d{1,3}(\.\d{1,3}){3}""")
+                ) -> {
+                    host.split(".").all {
+                        it.toIntOrNull() in 0..255
+                    }
+                }
+
+                host.contains(":") -> true
+
+                else -> {
+                    host.contains(".") &&
+                        !host.startsWith(".") &&
+                        !host.endsWith(".") &&
+                        host.matches(
+                            Regex("""[a-z0-9.-]+""")
+                        )
+                }
+            }
+
+            validHost
+
         } catch (_: Exception) {
             false
         }
     }
 
-    private fun isValidStreamUrl(value: String): Boolean {
-        return try {
-            val uri = Uri.parse(value.trim())
+    private fun diagnostic(
+        message: String
+    ): RemoteDiagnostic {
 
-            (uri.scheme == "http" || uri.scheme == "https") &&
-                !uri.host.isNullOrBlank()
-        } catch (_: Exception) {
-            false
-        }
+        return RemoteDiagnostic(
+            httpCode = 0,
+            contentType = "",
+            bodyPreview = "",
+            channels = emptyList(),
+            message = message
+        )
     }
 }
