@@ -1,9 +1,17 @@
 package com.tuusuario.iptv.data
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "channels")
+@Entity(
+    tableName = "channels",
+    indices = [
+        Index(value = ["isFavorite"]),
+        Index(value = ["groupName"]),
+        Index(value = ["serverId"])
+    ]
+)
 data class ChannelEntity(
     @PrimaryKey val id: String,
     val name: String,
@@ -27,4 +35,8 @@ data class EpgProgram(
     val title: String,
     val startEpochMs: Long,
     val stopEpochMs: Long
-)
+) {
+    fun isAiringAt(nowEpochMs: Long = System.currentTimeMillis()): Boolean {
+        return nowEpochMs in startEpochMs until stopEpochMs
+    }
+}
