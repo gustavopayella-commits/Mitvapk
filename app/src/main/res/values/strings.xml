@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">IPTV Player</string>
+    <string name="url_hint">http://servidor/lista.m3u o http://IP:PUERTO/canal</string>
+    <string name="load_button">Cargar</string>
+</resources>
