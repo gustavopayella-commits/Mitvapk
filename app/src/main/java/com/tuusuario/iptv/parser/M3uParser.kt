@@ -1,4 +1,3 @@
-
 package com.tuusuario.iptv.parser
 
 import android.net.Uri
@@ -8,39 +7,51 @@ import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.Locale
 
 object M3uParser {
 
+    private const val CONNECT_TIMEOUT_MS = 20_000
+    private const val READ_TIMEOUT_MS = 30_000
+    private const val DEFAULT_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 15) NovaIPTV/1.0"
+
+    private val HOST_WITH_PORT_REGEX = Regex("""(?i)^[a-z0-9.-]+:\d+(?:/.*)?$""")
+    private val BARE_DOMAIN_REGEX = Regex("""(?i)^[a-z0-9.-]+\.[a-z]{2,}(?:/.*)?$""")
+
+    private fun attrRegex(attribute: String): Regex = Regex(
+        """(?:^|\s)${Regex.escape(attribute)}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^,\s]*))""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val nameAttrRegex = attrRegex("tvg-name")
+    private val groupAttrRegex = attrRegex("group-title")
+    private val idAttrRegex = attrRegex("tvg-id")
+    private val logoAttrRegex = attrRegex("tvg-logo")
+
     suspend fun fromUrl(m3uUrl: String): List<ChannelEntity> =
         withContext(Dispatchers.IO) {
-
             val cleanUrl = m3uUrl.trim()
 
             require(isValidHttpUrl(cleanUrl)) {
                 "La dirección de la lista debe comenzar con http:// o https://"
             }
 
-            val connection =
-                (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 20000
-                    readTimeout = 30000
-                    instanceFollowRedirects = true
-
-                    setRequestProperty(
-                        "User-Agent",
-                        "Mozilla/5.0 (Linux; Android 13) NovaIPTV/1.0"
-                    )
-                    setRequestProperty(
-                        "Accept",
-                        "application/x-mpegURL, audio/x-mpegurl, text/plain, */*"
-                    )
-                    setRequestProperty("Accept-Encoding", "identity")
-                }
+            val connection = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
+                setRequestProperty(
+                    "Accept",
+                    "application/x-mpegURL, audio/x-mpegurl, text/plain, */*"
+                )
+                setRequestProperty("Accept-Encoding", "identity")
+            }
 
             try {
                 val code = connection.responseCode
-
                 if (code !in 200..299) {
                     throw IllegalStateException("El servidor respondió HTTP $code")
                 }
@@ -50,7 +61,6 @@ object M3uParser {
                     .use { it.readText() }
 
                 parseContent(rawText, cleanUrl)
-
             } finally {
                 connection.disconnect()
             }
@@ -60,7 +70,6 @@ object M3uParser {
         content: String,
         baseUrl: String? = null
     ): List<ChannelEntity> {
-
         val channels = mutableListOf<ChannelEntity>()
 
         var pendingName: String? = null
@@ -68,85 +77,62 @@ object M3uParser {
         var pendingTvgId: String? = null
         var pendingLogo: String? = null
 
-        val nameRegex = Regex(
-            """tvg-name\s*=\s*"([^"]*)"""",
-            RegexOption.IGNORE_CASE
-        )
-        val groupRegex = Regex(
-            """group-title\s*=\s*"([^"]*)"""",
-            RegexOption.IGNORE_CASE
-        )
-        val idRegex = Regex(
-            """tvg-id\s*=\s*"([^"]*)"""",
-            RegexOption.IGNORE_CASE
-        )
-        val logoRegex = Regex(
-            """tvg-logo\s*=\s*"([^"]*)"""",
-            RegexOption.IGNORE_CASE
-        )
+        fun resetPending() {
+            pendingName = null
+            pendingGroup = "General"
+            pendingTvgId = null
+            pendingLogo = null
+        }
 
         content.removePrefix("\uFEFF")
             .lineSequence()
             .map { it.trim().removePrefix("\uFEFF").trim() }
             .filter { it.isNotBlank() }
             .forEach { line ->
-
                 when {
-                    line.startsWith("#EXTINF:", true) -> {
-
+                    line.startsWith("#EXTINF:", ignoreCase = true) -> {
                         val commaIndex = findExtInfComma(line)
                         val attributes = if (commaIndex >= 0) {
                             line.substring(0, commaIndex)
                         } else {
                             line
                         }
-
                         val displayName = if (commaIndex >= 0) {
                             line.substring(commaIndex + 1).trim()
                         } else {
                             ""
                         }
 
-                        pendingName = displayName
-                            .takeIf { it.isNotBlank() }
-                            ?: nameRegex.find(attributes)
-                                ?.groupValues?.get(1)
-                                ?.takeIf { it.isNotBlank() }
+                        pendingName = displayName.takeIf { it.isNotBlank() }
+                            ?: extractAttr(attributes, nameAttrRegex)
                             ?: "Canal sin nombre"
 
-                        pendingGroup = groupRegex.find(attributes)
-                            ?.groupValues?.get(1)
-                            ?.takeIf { it.isNotBlank() }
+                        pendingGroup = extractAttr(attributes, groupAttrRegex)
                             ?: "General"
 
-                        pendingTvgId = idRegex.find(attributes)
-                            ?.groupValues?.get(1)
-                            ?.takeIf { it.isNotBlank() }
-
-                        pendingLogo = logoRegex.find(attributes)
-                            ?.groupValues?.get(1)
-                            ?.takeIf { it.isNotBlank() }
+                        pendingTvgId = extractAttr(attributes, idAttrRegex)
+                        pendingLogo = extractAttr(attributes, logoAttrRegex)
                     }
 
-                    line.startsWith("#EXTGRP:", true) -> {
+                    line.startsWith("#EXTGRP:", ignoreCase = true) -> {
                         pendingGroup = line.substringAfter(":")
                             .trim()
                             .ifBlank { "General" }
                     }
 
                     line.startsWith("#") -> {
-                        // Ignorar etiquetas y comentarios M3U.
+                        // Ignorar etiquetas y comentarios M3U sin alterar atributos pendientes
                     }
 
                     else -> {
                         val channelUrl = normalizeStreamUrl(line, baseUrl)
-
                         if (isValidHttpUrl(channelUrl)) {
                             val channelName = pendingName
                                 ?: Uri.decode(
                                     channelUrl.substringAfterLast("/")
                                         .substringBefore("?")
-                                ).takeIf { it.isNotBlank() }
+                                ).substringBeforeLast(".")
+                                    .takeIf { it.isNotBlank() }
                                 ?: "Canal sin nombre"
 
                             channels.add(
@@ -160,11 +146,7 @@ object M3uParser {
                                 )
                             )
                         }
-
-                        pendingName = null
-                        pendingGroup = "General"
-                        pendingTvgId = null
-                        pendingLogo = null
+                        resetPending()
                     }
                 }
             }
@@ -172,9 +154,17 @@ object M3uParser {
         return channels.distinctBy { it.id }
     }
 
+    private fun extractAttr(source: String, regex: Regex): String? {
+        val match = regex.find(source) ?: return null
+        return (
+            match.groupValues.getOrNull(1).orEmpty()
+                .ifBlank { match.groupValues.getOrNull(2).orEmpty() }
+                .ifBlank { match.groupValues.getOrNull(3).orEmpty() }
+            ).trim().takeIf { it.isNotBlank() }
+    }
+
     private fun findExtInfComma(line: String): Int {
         var insideQuotes = false
-
         line.forEachIndexed { index, character ->
             if (character == '"') {
                 insideQuotes = !insideQuotes
@@ -182,7 +172,6 @@ object M3uParser {
                 return index
             }
         }
-
         return -1
     }
 
@@ -190,48 +179,60 @@ object M3uParser {
         raw: String,
         baseUrl: String?
     ): String {
-
         val value = raw.trim()
             .removeSurrounding("\"")
+            .removeSurrounding("'")
             .trim()
 
         if (value.isBlank()) return ""
 
-        val normalized = when {
-            value.startsWith("//") -> "https:$value"
+        return when {
+            value.startsWith("http://", ignoreCase = true) ||
+                value.startsWith("https://", ignoreCase = true) -> value
 
-            value.startsWith("http://", true) ||
-                value.startsWith("https://", true) -> value
+            value.startsWith("//") -> {
+                val baseScheme = baseUrl
+                    ?.let { runCatching { Uri.parse(it).scheme }.getOrNull() }
+                    ?.lowercase(Locale.ROOT)
+                val scheme = if (baseScheme == "http" || baseScheme == "https") {
+                    baseScheme
+                } else {
+                    "http"
+                }
+                "$scheme:$value"
+            }
 
-            value.contains("://") -> return ""
+            value.contains("://") -> ""
 
-            value.startsWith("www.", true) -> "https://$value"
+            !baseUrl.isNullOrBlank() && (value.startsWith("/") || value.startsWith(".")) -> {
+                try {
+                    URL(URL(baseUrl), value).toString()
+                } catch (_: Exception) {
+                    ""
+                }
+            }
 
-            value.matches(
-                Regex("""(?i)^[a-z0-9.-]+(?::\d+)?(?:/.*)?$""")
-            ) && value.contains(".") -> "http://$value"
+            value.startsWith("www.", ignoreCase = true) ||
+                HOST_WITH_PORT_REGEX.matches(value) ||
+                BARE_DOMAIN_REGEX.matches(value) -> "http://$value"
 
             !baseUrl.isNullOrBlank() -> {
                 try {
                     URL(URL(baseUrl), value).toString()
                 } catch (_: Exception) {
-                    return ""
+                    ""
                 }
             }
 
-            else -> return ""
+            else -> ""
         }
-
-        return normalized
     }
 
     private fun isValidHttpUrl(value: String): Boolean {
         return try {
             val uri = Uri.parse(value.trim())
-            val scheme = uri.scheme?.lowercase()
-
-            (scheme == "http" || scheme == "https") &&
-                !uri.host.isNullOrBlank()
+            val scheme = uri.scheme?.lowercase(Locale.ROOT)
+            (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
         } catch (_: Exception) {
             false
         }
@@ -240,9 +241,6 @@ object M3uParser {
     private fun stableId(url: String, name: String): String {
         val bytes = MessageDigest.getInstance("SHA-256")
             .digest("$url|$name".toByteArray(Charsets.UTF_8))
-
-        return bytes.joinToString("") {
-            "%02x".format(it)
-        }.take(16)
+        return bytes.joinToString("") { "%02x".format(it) }.take(16)
     }
 }
