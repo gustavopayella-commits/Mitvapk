@@ -31,7 +31,7 @@ object XmlTvParser {
             if (cleanUrl.isBlank()) return@withContext emptyMap()
 
             val now = System.currentTimeMillis()
-            val currentByChannel = mutableMapOf<String, EpgProgram>()
+            val currentByChannel: MutableMap<String, EpgProgram> = mutableMapOf()
             var connection: HttpURLConnection? = null
 
             try {
@@ -45,25 +45,25 @@ object XmlTvParser {
                 }
 
                 val code = connection.responseCode
-                if (code !in 200..299) {
-                    return@withContext emptyMap()
-                }
+                if (code in 200..299) {
+                    val rawStream = connection.inputStream
+                    if (rawStream != null) {
+                        val stream: InputStream = if (
+                            cleanUrl.endsWith(".gz", ignoreCase = true) ||
+                            connection.contentEncoding.equals("gzip", ignoreCase = true)
+                        ) {
+                            GZIPInputStream(rawStream)
+                        } else {
+                            rawStream
+                        }
 
-                val rawStream = connection.inputStream ?: return@withContext emptyMap()
-                val stream: InputStream = if (
-                    cleanUrl.endsWith(".gz", ignoreCase = true) ||
-                    connection.contentEncoding.equals("gzip", ignoreCase = true)
-                ) {
-                    GZIPInputStream(rawStream)
-                } else {
-                    rawStream
-                }
-
-                stream.use { input ->
-                    parseStream(input, now, currentByChannel)
+                        stream.use { input ->
+                            parseStream(input, now, currentByChannel)
+                        }
+                    }
                 }
             } catch (_: Exception) {
-                emptyMap()
+                currentByChannel.clear()
             } finally {
                 connection?.disconnect()
             }
