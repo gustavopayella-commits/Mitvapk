@@ -1,5 +1,3 @@
-Kotlin
-
 package com.tuusuario.iptv.ui
 
 import android.net.Uri
