@@ -149,6 +149,49 @@ object RemoteSource {
     }
 
     // =====================================================
+    // IMPORTAR M3U DESDE TEXTO O ARCHIVO
+    // =====================================================
+
+    fun parseText(
+        raw: String,
+        baseUrl: String = ""
+    ): RemoteDiagnostic {
+
+        val body = raw
+            .removePrefix("\uFEFF")
+            .trim()
+
+        if (body.isBlank()) {
+            return diagnostic(
+                "El contenido de la lista está vacío"
+            )
+        }
+
+        if (!body.contains("#EXTINF", ignoreCase = true)) {
+            return diagnostic(
+                "El texto no contiene una lista M3U válida"
+            )
+        }
+
+        val channels = parseM3u(
+            body,
+            baseUrl
+        ).distinctBy { it.id }
+
+        return RemoteDiagnostic(
+            httpCode = 200,
+            contentType = "text/plain",
+            bodyPreview = body.take(1200),
+            channels = channels,
+            message = if (channels.isEmpty()) {
+                "No se encontraron canales válidos"
+            } else {
+                "${channels.size} canales detectados"
+            }
+        )
+    }
+
+    // =====================================================
     // PARSER M3U PROPIO
     // =====================================================
 
@@ -201,10 +244,8 @@ object RemoteSource {
                 continue
             }
 
-            // Ignorar directivas M3U.
             if (line.startsWith("#")) continue
 
-            // Nunca interpretar números o fechas como servidores.
             val stream = normalizeStreamUrl(
                 line,
                 playlistUrl
@@ -424,7 +465,6 @@ object RemoteSource {
                 return false
             }
 
-            // Rechazar hosts numéricos incompletos como "2026".
             val validHost = when {
 
                 host == "localhost" -> true
