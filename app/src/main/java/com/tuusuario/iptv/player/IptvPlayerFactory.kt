@@ -3,6 +3,7 @@ package com.tuusuario.iptv.player
 
 import android.content.Context
 import android.net.Uri
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -20,19 +21,9 @@ import java.util.Locale
 object IptvPlayerFactory {
 
     private const val USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
+        "VLC/3.0.20 LibVLC/3.0.20"
 
-    /**
-     * Normaliza direcciones de transmisiones.
-     * Admite:
-     * http://servidor/canal.m3u8
-     * https://servidor/canal.m3u8
-     * 45.134.141.161:2200/canal.m3u8
-     * servidor.com/canal.m3u8
-     * //servidor/canal.m3u8
-     */
     fun normalizeStreamUrl(rawUrl: String): String {
-
         val value = rawUrl.trim()
 
         if (value.isEmpty()) return value
@@ -42,41 +33,35 @@ object IptvPlayerFactory {
             value.startsWith("https://", true) -> value
             value.startsWith("//") -> "http:$value"
 
-            Regex(
-                "^[a-zA-Z][a-zA-Z0-9+.-]*://"
-            ).containsMatchIn(value) -> value
+            Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
+                .containsMatchIn(value) -> value
 
-            // IP o servidor con puerto.
-            Regex(
-                "^[^/?#]+:\\d+(?:/|$)"
-            ).containsMatchIn(value) -> "http://$value"
+            Regex("^[^/?#]+:\\d+(?:/|$)")
+                .containsMatchIn(value) -> "http://$value"
 
-            // Dominio con ruta.
             value.substringBefore("/")
                 .contains(".") -> "http://$value"
 
-            // No convertir textos como 2026 en direcciones.
             else -> value
         }
     }
 
     fun create(context: Context): ExoPlayer {
 
+        val requestHeaders = mapOf(
+            "User-Agent" to USER_AGENT,
+            "Accept" to "*/*",
+            "Accept-Encoding" to "identity",
+            "Connection" to "keep-alive",
+            "Icy-MetaData" to "1"
+        )
+
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(USER_AGENT)
-            .setConnectTimeoutMs(20000)
-            .setReadTimeoutMs(30000)
+            .setConnectTimeoutMs(30000)
+            .setReadTimeoutMs(60000)
             .setAllowCrossProtocolRedirects(true)
-            .setDefaultRequestProperties(
-                mapOf(
-                    "Accept" to
-                        "application/vnd.apple.mpegurl, application/x-mpegURL, */*",
-
-                    "Accept-Encoding" to "identity",
-
-                    "Connection" to "keep-alive"
-                )
-            )
+            .setDefaultRequestProperties(requestHeaders)
 
         val dataSourceFactory =
             DefaultDataSource.Factory(context, httpFactory)
@@ -84,15 +69,15 @@ object IptvPlayerFactory {
         val mediaSourceFactory =
             DefaultMediaSourceFactory(dataSourceFactory)
                 .setLoadErrorHandlingPolicy(
-                    DefaultLoadErrorHandlingPolicy(5)
+                    DefaultLoadErrorHandlingPolicy(10)
                 )
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                5000,
-                30000,
-                1500,
-                3000
+                10000,
+                60000,
+                2500,
+                5000
             )
             .build()
 
@@ -104,6 +89,9 @@ object IptvPlayerFactory {
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .build()
+            .apply {
+                setWakeMode(C.WAKE_MODE_NETWORK)
+            }
     }
 
     fun createMediaItem(rawUrl: String): MediaItem {
@@ -123,16 +111,13 @@ object IptvPlayerFactory {
             .lowercase(Locale.ROOT)
 
         val mimeType = when {
-
             path.endsWith(".m3u8") ->
                 MimeTypes.APPLICATION_M3U8
 
             path.endsWith(".mpd") ->
                 MimeTypes.APPLICATION_MPD
 
-            path.endsWith(".mp4") ->
-                MimeTypes.VIDEO_MP4
-
+            path.endsWith(".mp4") ||
             path.endsWith(".m4v") ->
                 MimeTypes.VIDEO_MP4
 
@@ -181,36 +166,16 @@ object IptvPlayerFactory {
         val code = error.responseCode
 
         val detail = when (code) {
-
-            400 ->
-                "Solicitud incorrecta: revisá la dirección del canal."
-
-            401 ->
-                "El servidor requiere autenticación o la sesión venció."
-
-            403 ->
-                "El servidor denegó el acceso a la transmisión."
-
-            404 ->
-                "El canal o la dirección ya no existe."
-
-            408 ->
-                "El servidor tardó demasiado en responder."
-
-            410 ->
-                "La transmisión fue retirada por el servidor."
-
-            416 ->
-                "El servidor rechazó el rango solicitado."
-
-            429 ->
-                "El servidor limitó las solicitudes. Esperá y reintentá."
-
-            in 500..599 ->
-                "El servidor tiene un problema temporal."
-
-            else ->
-                "El servidor respondió HTTP $code."
+            400 -> "Solicitud incorrecta."
+            401 -> "El servidor requiere autenticación."
+            403 -> "El servidor denegó el acceso."
+            404 -> "El canal no existe."
+            408 -> "Tiempo de espera agotado."
+            410 -> "La transmisión fue retirada."
+            416 -> "Rango de transmisión rechazado."
+            429 -> "Demasiadas solicitudes al servidor."
+            in 500..599 -> "Error temporal del servidor."
+            else -> "Respuesta HTTP $code."
         }
 
         return "Error HTTP $code: $detail"
