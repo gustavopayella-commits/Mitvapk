@@ -1,5 +1,4 @@
 
-
 package com.tuusuario.iptv.ui
 
 import android.net.Uri
@@ -7,7 +6,10 @@ import android.view.ViewGroup
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -32,7 +34,6 @@ fun VlcPlayerView(
                 "--live-caching=2000",
                 "--no-drop-late-frames",
                 "--no-skip-frames",
-                "--avcodec-hw=none",
                 "--no-video-title-show"
             )
         )
@@ -40,6 +41,14 @@ fun VlcPlayerView(
 
     val mediaPlayer = remember(libVlc) {
         MediaPlayer(libVlc)
+    }
+
+    var videoLayout by remember {
+        mutableStateOf<VLCVideoLayout?>(null)
+    }
+
+    var videoReady by remember {
+        mutableStateOf(false)
     }
 
     AndroidView(
@@ -52,17 +61,51 @@ fun VlcPlayerView(
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
 
-                mediaPlayer.attachViews(
-                    this,
-                    null,
-                    false,
-                    false
-                )
+                videoLayout = this
+            }
+        },
+        update = { view ->
+            if (videoLayout !== view) {
+                videoLayout = view
             }
         },
         modifier = modifier
     )
 
+    // Conectar primero la superficie de video
+    DisposableEffect(mediaPlayer, videoLayout) {
+        val layout = videoLayout
+
+        if (layout != null) {
+            videoReady = false
+
+            layout.post {
+                try {
+                    mediaPlayer.attachViews(
+                        layout,
+                        null,
+                        false,
+                        false
+                    )
+
+                    videoReady = true
+                } catch (e: Exception) {
+                    onError(
+                        "No se pudo conectar la imagen: ${e.message}"
+                    )
+                }
+            }
+        }
+
+        onDispose {
+            videoReady = false
+            runCatching {
+                mediaPlayer.detachViews()
+            }
+        }
+    }
+
+    // Escuchar errores de VLC
     DisposableEffect(mediaPlayer) {
         val listener = MediaPlayer.EventListener { event ->
             if (event.type == MediaPlayer.Event.EncounteredError) {
@@ -75,14 +118,16 @@ fun VlcPlayerView(
         onDispose {
             mediaPlayer.setEventListener(null)
             runCatching { mediaPlayer.stop() }
-            runCatching { mediaPlayer.detachViews() }
-            mediaPlayer.release()
-            libVlc.release()
+            runCatching { mediaPlayer.release() }
+            runCatching { libVlc.release() }
         }
     }
 
-    LaunchedEffect(url, mediaPlayer) {
-        if (url.isBlank()) return@LaunchedEffect
+    // Reproducir solamente después de conectar la superficie
+    LaunchedEffect(url, videoReady) {
+        if (!videoReady || url.isBlank()) {
+            return@LaunchedEffect
+        }
 
         try {
             mediaPlayer.stop()
