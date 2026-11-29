@@ -1,3 +1,4 @@
+
 @file:OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
 
 package com.tuusuario.iptv.ui
@@ -86,22 +87,20 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import com.tuusuario.iptv.player.IptvPlayerFactory
 import androidx.media3.ui.PlayerView
 import com.tuusuario.iptv.data.AppSettingsEntity
 import com.tuusuario.iptv.data.ChannelEntity
 import com.tuusuario.iptv.data.EpgProgram
 import com.tuusuario.iptv.data.IptvDatabase
-import com.tuusuario.iptv.data.ServerEntity
 import com.tuusuario.iptv.data.RemoteSource
-import com.tuusuario.iptv.parser.M3uParser
+import com.tuusuario.iptv.data.ServerEntity
 import com.tuusuario.iptv.parser.XmlTvParser
-import kotlinx.coroutines.launch
+import com.tuusuario.iptv.player.IptvPlayerFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -113,13 +112,22 @@ fun IptvScreen() {
 
     val db = remember { IptvDatabase.getInstance(context) }
     val dao = remember { db.iptvDao() }
-    val autoSyncPrefs = remember { context.getSharedPreferences("iptv_auto_sync", android.content.Context.MODE_PRIVATE) }
+
+    val autoSyncPrefs = remember {
+        context.getSharedPreferences(
+            "iptv_auto_sync",
+            android.content.Context.MODE_PRIVATE
+        )
+    }
 
     val savedChannels by dao.observeChannels().collectAsState(initial = emptyList())
 
     var playlistUrl by remember { mutableStateOf("") }
     var epgUrl by remember { mutableStateOf("") }
-    val epgPrograms = remember { mutableStateOf(emptyMap<String, EpgProgram>()) }
+
+    val epgPrograms = remember {
+        mutableStateOf(emptyMap<String, EpgProgram>())
+    }
 
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -131,7 +139,11 @@ fun IptvScreen() {
     var showListsDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showServersDialog by remember { mutableStateOf(false) }
-    val savedServers by db.serverDao().observeServers().collectAsState(initial = emptyList())
+
+    val savedServers by db.serverDao()
+        .observeServers()
+        .collectAsState(initial = emptyList())
+
     var serverDiagnostic by remember { mutableStateOf("") }
 
     var isLoading by remember { mutableStateOf(false) }
@@ -149,6 +161,7 @@ fun IptvScreen() {
             .map { it.groupName.trim().uppercase() }
             .filter { it.isNotBlank() && it != "GENERAL" }
             .distinct()
+
         val defaults = listOf(
             "TODOS",
             "CANALES HD",
@@ -156,6 +169,7 @@ fun IptvScreen() {
             "DEPORTES",
             "ANIME"
         )
+
         (defaults + dynamicGroups).distinct()
     }
 
@@ -165,90 +179,189 @@ fun IptvScreen() {
         }
     }
 
+    // =========================================================
+    // IMPORTAR LISTA M3U
+    // =========================================================
+
     fun triggerSync(m3u: String, epg: String) {
-        autoSyncPrefs.edit().putBoolean("user_cleared_list", false).apply()
+        autoSyncPrefs.edit()
+            .putBoolean("user_cleared_list", false)
+            .apply()
+
         scope.launch {
             isLoading = true
-            statusMsg = null
+            statusMsg = "Descargando lista M3U..."
+
             try {
                 val cleanM3u = m3u.trim()
                 val cleanEpg = epg.trim()
-                val parsed = M3uParser.fromUrl(cleanM3u)
-                if (parsed.isEmpty()) {
-                    statusMsg = "Lista vacia o sin canales validos."
+
+                val result = withContext(Dispatchers.IO) {
+                    RemoteSource.fetch(cleanM3u, "M3U")
+                }
+
+                if (result.channels.isEmpty()) {
+                    statusMsg = result.message
+                    serverDiagnostic =
+                        "${result.message}\n" +
+                        "HTTP: ${result.httpCode}\n" +
+                        "Tipo: ${result.contentType}\n" +
+                        "Vista previa:\n${result.bodyPreview}"
                 } else {
                     val favIds = savedChannels
                         .filter { it.isFavorite }
                         .map { it.id }
                         .toSet()
-                    val merged = parsed.map { ch ->
-                        ch.copy(isFavorite = ch.id in favIds)
+
+                    val imported = result.channels.map { channel ->
+                        channel.copy(
+                            isFavorite = channel.id in favIds
+                        )
                     }
+
                     dao.deleteNonFavorites()
-                    dao.insertChannels(merged)
+                    dao.insertChannels(imported)
+
                     dao.saveSettings(
                         AppSettingsEntity(
                             lastPlaylistUrl = cleanM3u,
                             lastEpgUrl = cleanEpg
                         )
                     )
+
+                    playlistUrl = cleanM3u
+                    epgUrl = cleanEpg
+
                     if (cleanEpg.isNotBlank()) {
-                        epgPrograms.value = XmlTvParser.fetchCurrentPrograms(cleanEpg)
+                        epgPrograms.value = withContext(Dispatchers.IO) {
+                            XmlTvParser.fetchCurrentPrograms(cleanEpg)
+                        }
                     }
-                    statusMsg = "Cargados ${merged.size} canales."
+
+                    statusMsg =
+                        "¡Listo! ${imported.size} canales importados."
                 }
+
             } catch (e: Exception) {
-                statusMsg = "Error al cargar la lista"
+                statusMsg =
+                    "Error al importar: ${e.message ?: e.javaClass.simpleName}"
             } finally {
                 isLoading = false
             }
         }
     }
 
+    // =========================================================
+    // IMPORTAR SERVIDOR REMOTO
+    // =========================================================
+
     fun syncServer(server: ServerEntity) {
-        autoSyncPrefs.edit().putBoolean("user_cleared_list", false).apply()
+        autoSyncPrefs.edit()
+            .putBoolean("user_cleared_list", false)
+            .apply()
+
         scope.launch {
             isLoading = true
             statusMsg = "Sincronizando ${server.name}..."
             serverDiagnostic = ""
+
             try {
-                val result = withContext(Dispatchers.IO) { RemoteSource.fetch(server.url, server.format) }
-                serverDiagnostic = "${result.message}\nTipo: ${result.contentType}\nVista previa:\n${result.bodyPreview}"
+                val result = withContext(Dispatchers.IO) {
+                    RemoteSource.fetch(server.url, server.format)
+                }
+
+                serverDiagnostic =
+                    "${result.message}\n" +
+                    "Tipo: ${result.contentType}\n" +
+                    "Vista previa:\n${result.bodyPreview}"
+
                 if (result.channels.isEmpty()) {
-                    statusMsg = "Servidor respondió HTTP ${result.httpCode}, pero no se detectaron canales compatibles."
+                    statusMsg =
+                        "Servidor respondió HTTP ${result.httpCode}: ${result.message}"
                 } else {
-                    val favorites = savedChannels.filter { it.isFavorite }.map { it.id }.toSet()
-                    val imported = result.channels.map { it.copy(isFavorite = it.id in favorites, serverId = server.id) }
+                    val favorites = savedChannels
+                        .filter { it.isFavorite }
+                        .map { it.id }
+                        .toSet()
+
+                    val imported = result.channels.map { channel ->
+                        channel.copy(
+                            isFavorite = channel.id in favorites,
+                            serverId = server.id
+                        )
+                    }
+
                     dao.deleteNonFavorites()
                     dao.insertChannels(imported)
+
                     playlistUrl = server.url
-                    dao.saveSettings(AppSettingsEntity(lastPlaylistUrl = server.url, lastEpgUrl = epgUrl))
-                    statusMsg = "${server.name}: ${imported.size} canales importados."
+
+                    dao.saveSettings(
+                        AppSettingsEntity(
+                            lastPlaylistUrl = server.url,
+                            lastEpgUrl = epgUrl
+                        )
+                    )
+
+                    statusMsg =
+                        "${server.name}: ${imported.size} canales importados."
                 }
+
             } catch (e: Exception) {
-                serverDiagnostic = "Error de conexión: ${e.message ?: e.javaClass.simpleName}"
+                serverDiagnostic =
+                    "Error de conexión: ${e.message ?: e.javaClass.simpleName}"
+
                 statusMsg = "No se pudo sincronizar ${server.name}."
-            } finally { isLoading = false }
+            } finally {
+                isLoading = false
+            }
         }
     }
+
+    // =========================================================
+    // DIAGNÓSTICO DE SERVIDOR
+    // =========================================================
 
     fun diagnoseServer(server: ServerEntity) {
         scope.launch {
             isLoading = true
             serverDiagnostic = "Probando conexión..."
+
             try {
-                val result = withContext(Dispatchers.IO) { RemoteSource.fetch(server.url, server.format) }
-                serverDiagnostic = "${result.message}\nTipo: ${result.contentType}\nVista previa:\n${result.bodyPreview}"
-                statusMsg = "Diagnóstico: HTTP ${result.httpCode}, ${result.channels.size} canales detectados."
+                val result = withContext(Dispatchers.IO) {
+                    RemoteSource.fetch(server.url, server.format)
+                }
+
+                serverDiagnostic =
+                    "${result.message}\n" +
+                    "Tipo: ${result.contentType}\n" +
+                    "Vista previa:\n${result.bodyPreview}"
+
+                statusMsg =
+                    "Diagnóstico: HTTP ${result.httpCode}, " +
+                    "${result.channels.size} canales detectados."
+
             } catch (e: Exception) {
-                serverDiagnostic = "Fallo: ${e.message ?: e.javaClass.simpleName}"
+                serverDiagnostic =
+                    "Fallo: ${e.message ?: e.javaClass.simpleName}"
+
                 statusMsg = "No se pudo probar el servidor."
-            } finally { isLoading = false }
+            } finally {
+                isLoading = false
+            }
         }
     }
 
+    // =========================================================
+    // SINCRONIZACIÓN AUTOMÁTICA
+    // =========================================================
+
     LaunchedEffect(savedChannels.isEmpty(), savedServers) {
-        val autoSyncBlocked = autoSyncPrefs.getBoolean("user_cleared_list", false)
+        val autoSyncBlocked = autoSyncPrefs.getBoolean(
+            "user_cleared_list",
+            false
+        )
+
         if (savedChannels.isEmpty() && !autoSyncBlocked) {
             savedServers.firstOrNull { it.enabled }?.let { server ->
                 syncServer(server)
@@ -256,30 +369,50 @@ fun IptvScreen() {
         }
     }
 
+    // =========================================================
+    // CONFIGURACIÓN GUARDADA
+    // =========================================================
+
     LaunchedEffect(Unit) {
         val settings = dao.getSettings()
+
         if (settings != null) {
             playlistUrl = settings.lastPlaylistUrl
             epgUrl = settings.lastEpgUrl
+
             if (settings.lastEpgUrl.isNotBlank()) {
                 runCatching {
-                    epgPrograms.value = XmlTvParser.fetchCurrentPrograms(settings.lastEpgUrl)
+                    epgPrograms.value =
+                        XmlTvParser.fetchCurrentPrograms(settings.lastEpgUrl)
                 }
             }
         }
     }
 
+    // =========================================================
+    // PANTALLA COMPLETA
+    // =========================================================
+
     LaunchedEffect(isFullscreen) {
         activity?.let { act ->
             val window = act.window
-            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            val controller = WindowCompat.getInsetsController(
+                window,
+                window.decorView
+            )
+
             if (isFullscreen) {
-                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                act.requestedOrientation =
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+
                 controller.hide(WindowInsetsCompat.Type.systemBars())
+
                 controller.systemBarsBehavior =
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             } else {
-                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                act.requestedOrientation =
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
         }
@@ -294,49 +427,91 @@ fun IptvScreen() {
         }
     }
 
+    // =========================================================
+    // LIBERAR REPRODUCTOR
+    // =========================================================
+
     DisposableEffect(Unit) {
         onDispose {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity?.requestedOrientation =
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
             exoPlayer.release()
         }
     }
 
+    // =========================================================
+    // EVENTOS DEL REPRODUCTOR
+    // =========================================================
+
     DisposableEffect(exoPlayer) {
         val playerListener = object : Player.Listener {
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 statusMsg = when (playbackState) {
-                    Player.STATE_BUFFERING -> "Reproductor: cargando transmisión..."
-                    Player.STATE_READY -> "Reproductor: listo"
-                    Player.STATE_ENDED -> "Reproducción finalizada"
-                    Player.STATE_IDLE -> statusMsg
-                    else -> statusMsg
+                    Player.STATE_BUFFERING ->
+                        "Reproductor: cargando transmisión..."
+
+                    Player.STATE_READY ->
+                        "Reproductor: listo"
+
+                    Player.STATE_ENDED ->
+                        "Reproducción finalizada"
+
+                    Player.STATE_IDLE ->
+                        statusMsg
+
+                    else ->
+                        statusMsg
                 }
             }
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+
+            override fun onPlayerError(
+                error: androidx.media3.common.PlaybackException
+            ) {
                 val httpError = IptvPlayerFactory.findHttpError(error)
+
                 statusMsg = if (httpError != null) {
                     IptvPlayerFactory.describeHttpError(httpError)
                 } else {
-                    val causeDetails = generateSequence(error as Throwable?) { it.cause }
-                        .take(6)
-                        .joinToString(" → ") { cause ->
-                            "${cause.javaClass.simpleName}: ${cause.message ?: "sin detalle"}"
-                        }
+                    val causeDetails =
+                        generateSequence(error as Throwable?) { it.cause }
+                            .take(6)
+                            .joinToString(" → ") { cause ->
+                                "${cause.javaClass.simpleName}: " +
+                                "${cause.message ?: "sin detalle"}"
+                            }
+
                     "Error de reproducción: ${error.errorCodeName}. $causeDetails"
                 }
             }
         }
+
         exoPlayer.addListener(playerListener)
-        onDispose { exoPlayer.removeListener(playerListener) }
+
+        onDispose {
+            exoPlayer.removeListener(playerListener)
+        }
     }
 
     LaunchedEffect(activeChannel?.url) {
-        activeChannel?.let { ch ->
-            exoPlayer.setMediaItem(IptvPlayerFactory.createMediaItem(ch.url))
-            exoPlayer.prepare()
-            exoPlayer.play()
+        activeChannel?.let { channel ->
+            try {
+                exoPlayer.setMediaItem(
+                    IptvPlayerFactory.createMediaItem(channel.url)
+                )
+                exoPlayer.prepare()
+                exoPlayer.play()
+            } catch (e: Exception) {
+                statusMsg =
+                    "No se pudo abrir el canal: ${e.message ?: "URL inválida"}"
+            }
         }
     }
+
+    // =========================================================
+    // FILTRAR CANALES
+    // =========================================================
 
     val filteredChannels: List<ChannelEntity> = remember(
         baseChannels,
@@ -344,17 +519,27 @@ fun IptvScreen() {
         onlyFavorites,
         searchQuery
     ) {
-        baseChannels.filter { ch ->
-            val matchesFav = !onlyFavorites || ch.isFavorite
-            val matchesGroup = selectedTab == "TODOS" ||
-                ch.groupName.equals(selectedTab, ignoreCase = true) ||
-                ch.groupName.contains(selectedTab, ignoreCase = true)
-            val matchesSearch = searchQuery.isBlank() ||
-                ch.name.contains(searchQuery, ignoreCase = true) ||
-                ch.groupName.contains(searchQuery, ignoreCase = true)
+        baseChannels.filter { channel ->
+            val matchesFav =
+                !onlyFavorites || channel.isFavorite
+
+            val matchesGroup =
+                selectedTab == "TODOS" ||
+                channel.groupName.equals(selectedTab, ignoreCase = true) ||
+                channel.groupName.contains(selectedTab, ignoreCase = true)
+
+            val matchesSearch =
+                searchQuery.isBlank() ||
+                channel.name.contains(searchQuery, ignoreCase = true) ||
+                channel.groupName.contains(searchQuery, ignoreCase = true)
+
             matchesFav && matchesGroup && matchesSearch
         }
     }
+
+    // =========================================================
+    // PANTALLA COMPLETA DEL VIDEO
+    // =========================================================
 
     if (isFullscreen) {
         Box(
@@ -367,6 +552,7 @@ fun IptvScreen() {
                     PlayerView(ctx).apply {
                         player = exoPlayer
                         useController = true
+
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -375,6 +561,7 @@ fun IptvScreen() {
                 },
                 modifier = Modifier.fillMaxSize()
             )
+
             IconButton(
                 onClick = { isFullscreen = false },
                 modifier = Modifier
@@ -388,8 +575,13 @@ fun IptvScreen() {
                 )
             }
         }
+
         return
     }
+
+    // =========================================================
+    // MENÚ LATERAL
+    // =========================================================
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -409,13 +601,16 @@ fun IptvScreen() {
                         tint = Color.White,
                         modifier = Modifier.size(44.dp)
                     )
+
                     Spacer(modifier = Modifier.height(8.dp))
+
                     Text(
                         text = "NOVA IPTV",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = Color.White
                     )
+
                     Text(
                         text = "Reproductor sin anuncios",
                         style = MaterialTheme.typography.bodySmall,
@@ -428,7 +623,9 @@ fun IptvScreen() {
                 NavigationDrawerItem(
                     label = { Text("Inicio / Canales") },
                     selected = !onlyFavorites && selectedTab == "TODOS",
-                    icon = { Icon(Icons.Default.Home, contentDescription = null) },
+                    icon = {
+                        Icon(Icons.Default.Home, contentDescription = null)
+                    },
                     onClick = {
                         onlyFavorites = false
                         selectedTab = "TODOS"
@@ -439,7 +636,9 @@ fun IptvScreen() {
                 NavigationDrawerItem(
                     label = { Text("Favoritos") },
                     selected = onlyFavorites,
-                    icon = { Icon(Icons.Default.Favorite, contentDescription = null) },
+                    icon = {
+                        Icon(Icons.Default.Favorite, contentDescription = null)
+                    },
                     onClick = {
                         onlyFavorites = !onlyFavorites
                         scope.launch { drawerState.close() }
@@ -449,7 +648,9 @@ fun IptvScreen() {
                 NavigationDrawerItem(
                     label = { Text("Agregar lista") },
                     selected = false,
-                    icon = { Icon(Icons.Default.AddBox, contentDescription = null) },
+                    icon = {
+                        Icon(Icons.Default.AddBox, contentDescription = null)
+                    },
                     onClick = {
                         scope.launch { drawerState.close() }
                         showAddListDialog = true
@@ -459,7 +660,9 @@ fun IptvScreen() {
                 NavigationDrawerItem(
                     label = { Text("Servidores remotos") },
                     selected = false,
-                    icon = { Icon(Icons.Default.LiveTv, contentDescription = null) },
+                    icon = {
+                        Icon(Icons.Default.LiveTv, contentDescription = null)
+                    },
                     onClick = {
                         scope.launch { drawerState.close() }
                         showServersDialog = true
@@ -469,7 +672,12 @@ fun IptvScreen() {
                 NavigationDrawerItem(
                     label = { Text("Ver listas") },
                     selected = false,
-                    icon = { Icon(Icons.Default.FormatListBulleted, contentDescription = null) },
+                    icon = {
+                        Icon(
+                            Icons.Default.FormatListBulleted,
+                            contentDescription = null
+                        )
+                    },
                     onClick = {
                         scope.launch { drawerState.close() }
                         showListsDialog = true
@@ -479,14 +687,18 @@ fun IptvScreen() {
                 NavigationDrawerItem(
                     label = { Text("Eliminar listas") },
                     selected = false,
-                    icon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                    icon = {
+                        Icon(Icons.Default.Delete, contentDescription = null)
+                    },
                     onClick = {
                         scope.launch { drawerState.close() }
                         showDeleteDialog = true
                     }
                 )
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
 
                 Row(
                     modifier = Modifier
@@ -499,6 +711,7 @@ fun IptvScreen() {
                         text = "Modo oscuro",
                         style = MaterialTheme.typography.bodyLarge
                     )
+
                     Switch(
                         checked = darkTheme,
                         onCheckedChange = { darkTheme = it }
@@ -507,10 +720,16 @@ fun IptvScreen() {
             }
         }
     ) {
+
+        // =====================================================
+        // PANTALLA PRINCIPAL
+        // =====================================================
+
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
+
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -519,19 +738,33 @@ fun IptvScreen() {
                         navigationIconContentColor = Color.White,
                         actionIconContentColor = Color.White
                     ),
+
                     navigationIcon = {
-                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                            Icon(Icons.Default.Menu, contentDescription = "Menu")
+                        IconButton(
+                            onClick = {
+                                scope.launch { drawerState.open() }
+                            }
+                        ) {
+                            Icon(
+                                Icons.Default.Menu,
+                                contentDescription = "Menu"
+                            )
                         }
                     },
+
                     title = {
                         Text(
-                            text = if (onlyFavorites) "Favoritos" else "Nova IPTV",
+                            text = if (onlyFavorites) {
+                                "Favoritos"
+                            } else {
+                                "Nova IPTV"
+                            },
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
+
                     actions = {
                         IconButton(
                             onClick = {
@@ -542,16 +775,27 @@ fun IptvScreen() {
                                 }
                             }
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Actualizar lista")
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = "Actualizar lista"
+                            )
                         }
+
                         IconButton(
                             onClick = {
                                 showSearchBar = !showSearchBar
-                                if (!showSearchBar) searchQuery = ""
+
+                                if (!showSearchBar) {
+                                    searchQuery = ""
+                                }
                             }
                         ) {
                             Icon(
-                                imageVector = if (showSearchBar) Icons.Default.Close else Icons.Default.Search,
+                                imageVector = if (showSearchBar) {
+                                    Icons.Default.Close
+                                } else {
+                                    Icons.Default.Search
+                                },
                                 contentDescription = "Buscar"
                             )
                         }
@@ -559,11 +803,15 @@ fun IptvScreen() {
                 )
             }
         ) { innerPadding ->
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
+
+                // REPRODUCTOR
+
                 if (activeChannel != null) {
                     Box(
                         modifier = Modifier
@@ -576,6 +824,7 @@ fun IptvScreen() {
                                 PlayerView(ctx).apply {
                                     player = exoPlayer
                                     useController = true
+
                                     layoutParams = FrameLayout.LayoutParams(
                                         ViewGroup.LayoutParams.MATCH_PARENT,
                                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -584,8 +833,14 @@ fun IptvScreen() {
                             },
                             modifier = Modifier.fillMaxSize()
                         )
-                        val ch = activeChannel!!
-                        val prog: EpgProgram? = ch.tvgId?.let { id -> epgPrograms.value[id] }
+
+                        val channel = activeChannel!!
+
+                        val program: EpgProgram? =
+                            channel.tvgId?.let { id ->
+                                epgPrograms.value[id]
+                            }
+
                         Column(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
@@ -594,16 +849,17 @@ fun IptvScreen() {
                                 .fillMaxWidth(0.75f)
                         ) {
                             Text(
-                                text = ch.name,
+                                text = channel.name,
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.labelLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (prog != null && prog.title.isNotBlank()) {
+
+                            if (program != null && program.title.isNotBlank()) {
                                 Text(
-                                    text = "Ahora: ${prog.title}",
+                                    text = "Ahora: ${program.title}",
                                     color = Color.White.copy(alpha = 0.9f),
                                     style = MaterialTheme.typography.bodySmall,
                                     maxLines = 1,
@@ -611,6 +867,7 @@ fun IptvScreen() {
                                 )
                             }
                         }
+
                         IconButton(
                             onClick = { isFullscreen = true },
                             modifier = Modifier
@@ -626,11 +883,15 @@ fun IptvScreen() {
                     }
                 }
 
+                // BUSCADOR
+
                 if (showSearchBar) {
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("Buscar canal o categoria...") },
+                        placeholder = {
+                            Text("Buscar canal o categoria...")
+                        },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -638,43 +899,73 @@ fun IptvScreen() {
                     )
                 }
 
+                // CATEGORÍAS
+
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(
+                        horizontal = 10.dp,
+                        vertical = 6.dp
+                    ),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(categories) { category ->
-                        val isChipSelected = selectedTab == category && !onlyFavorites
+                        val isChipSelected =
+                            selectedTab == category && !onlyFavorites
+
                         Surface(
                             modifier = Modifier.clickable {
                                 onlyFavorites = false
                                 selectedTab = category
                             },
                             shape = RoundedCornerShape(20.dp),
-                            color = if (isChipSelected) headerBlue else MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = if (isChipSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (isChipSelected) {
+                                headerBlue
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            contentColor = if (isChipSelected) {
+                                Color.White
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         ) {
                             Text(
                                 text = category,
                                 maxLines = 1,
                                 softWrap = false,
-                                fontWeight = if (isChipSelected) FontWeight.Bold else FontWeight.Medium,
+                                fontWeight = if (isChipSelected) {
+                                    FontWeight.Bold
+                                } else {
+                                    FontWeight.Medium
+                                },
                                 style = MaterialTheme.typography.labelLarge,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                modifier = Modifier.padding(
+                                    horizontal = 14.dp,
+                                    vertical = 8.dp
+                                )
                             )
                         }
                     }
                 }
 
+                // ESTADO DE IMPORTACIÓN
+
                 val currentStatus = statusMsg
+
                 if (currentStatus != null) {
                     Text(
                         text = currentStatus,
                         style = MaterialTheme.typography.bodySmall,
                         color = headerBlue,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(
+                            horizontal = 14.dp,
+                            vertical = 2.dp
+                        )
                     )
                 }
+
+                // GRILLA DE CANALES
 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
@@ -683,20 +974,32 @@ fun IptvScreen() {
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(filteredChannels, key = { it.id }) { channel ->
-                        val isSelected = activeChannel?.id == channel.id
-                        val nowProg: EpgProgram? = channel.tvgId?.let { id -> epgPrograms.value[id] }
+                    items(
+                        filteredChannels,
+                        key = { it.id }
+                    ) { channel ->
+
+                        val isSelected =
+                            activeChannel?.id == channel.id
+
+                        val nowProgram: EpgProgram? =
+                            channel.tvgId?.let { id ->
+                                epgPrograms.value[id]
+                            }
 
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { activeChannel = channel },
+                                .clickable {
+                                    activeChannel = channel
+                                },
                             shape = RoundedCornerShape(10.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isSelected)
+                                containerColor = if (isSelected) {
                                     MaterialTheme.colorScheme.primaryContainer
-                                else
+                                } else {
                                     MaterialTheme.colorScheme.surfaceVariant
+                                }
                             )
                         ) {
                             Column(
@@ -721,10 +1024,14 @@ fun IptvScreen() {
                                             .size(34.dp)
                                             .align(Alignment.Center)
                                     )
+
                                     IconButton(
                                         onClick = {
                                             scope.launch {
-                                                dao.setFavorite(channel.id, !channel.isFavorite)
+                                                dao.setFavorite(
+                                                    channel.id,
+                                                    !channel.isFavorite
+                                                )
                                             }
                                         },
                                         modifier = Modifier.align(Alignment.TopEnd)
@@ -736,7 +1043,11 @@ fun IptvScreen() {
                                                 Icons.Default.FavoriteBorder
                                             },
                                             contentDescription = "Favorito",
-                                            tint = if (channel.isFavorite) Color.Red else Color.Gray
+                                            tint = if (channel.isFavorite) {
+                                                Color.Red
+                                            } else {
+                                                Color.Gray
+                                            }
                                         )
                                     }
                                 }
@@ -753,11 +1064,14 @@ fun IptvScreen() {
                                     modifier = Modifier.fillMaxWidth()
                                 )
 
-                                val subtitle = if (nowProg != null && nowProg.title.isNotBlank()) {
-                                    nowProg.title
-                                } else {
-                                    channel.groupName
-                                }
+                                val subtitle =
+                                    if (nowProgram != null &&
+                                        nowProgram.title.isNotBlank()
+                                    ) {
+                                        nowProgram.title
+                                    } else {
+                                        channel.groupName
+                                    }
 
                                 Text(
                                     text = subtitle,
@@ -776,41 +1090,101 @@ fun IptvScreen() {
         }
     }
 
+    // =========================================================
+    // ADMINISTRACIÓN DE SERVIDORES
+    // =========================================================
+
     if (showServersDialog) {
         ServerManagerDialog(
             servers = savedServers,
             diagnostic = serverDiagnostic,
-            onAdd = { name, url, format -> scope.launch { db.serverDao().insert(ServerEntity(name = name, url = url, format = format)); statusMsg = "Servidor agregado." } },
-            onToggle = { server, enabled -> scope.launch { db.serverDao().update(server.copy(enabled = enabled)) } },
-            onDelete = { server -> scope.launch { db.serverDao().delete(server.id) } },
-            onTest = { diagnoseServer(it) },
-            onSync = { syncServer(it) },
-            onClose = { showServersDialog = false }
+
+            onAdd = { name, url, format ->
+                scope.launch {
+                    db.serverDao().insert(
+                        ServerEntity(
+                            name = name,
+                            url = url,
+                            format = format
+                        )
+                    )
+
+                    statusMsg = "Servidor agregado."
+                }
+            },
+
+            onToggle = { server, enabled ->
+                scope.launch {
+                    db.serverDao().update(
+                        server.copy(enabled = enabled)
+                    )
+                }
+            },
+
+            onDelete = { server ->
+                scope.launch {
+                    db.serverDao().delete(server.id)
+                }
+            },
+
+            onTest = {
+                diagnoseServer(it)
+            },
+
+            onSync = {
+                syncServer(it)
+            },
+
+            onClose = {
+                showServersDialog = false
+            }
         )
     }
 
+    // =========================================================
+    // AGREGAR LISTA
+    // =========================================================
+
     if (showAddListDialog) {
         AlertDialog(
-            onDismissRequest = { showAddListDialog = false },
-            title = { Text("Agregar lista M3U / EPG") },
+            onDismissRequest = {
+                showAddListDialog = false
+            },
+
+            title = {
+                Text("Agregar lista M3U / EPG")
+            },
+
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedTextField(
                         value = playlistUrl,
-                        onValueChange = { playlistUrl = it },
-                        placeholder = { Text("URL lista .m3u / .m3u8") },
+                        onValueChange = {
+                            playlistUrl = it
+                        },
+                        placeholder = {
+                            Text("URL lista .m3u / .m3u8")
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+
                     OutlinedTextField(
                         value = epgUrl,
-                        onValueChange = { epgUrl = it },
-                        placeholder = { Text("URL guia EPG XMLTV (.xml)") },
+                        onValueChange = {
+                            epgUrl = it
+                        },
+                        placeholder = {
+                            Text("URL guia EPG XMLTV (.xml)")
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             },
+
             confirmButton = {
                 Button(
                     enabled = !isLoading && playlistUrl.isNotBlank(),
@@ -819,21 +1193,38 @@ fun IptvScreen() {
                         triggerSync(playlistUrl, epgUrl)
                     }
                 ) {
-                    Text(if (isLoading) "..." else "Guardar")
+                    Text(
+                        if (isLoading) "..." else "Guardar"
+                    )
                 }
             },
+
             dismissButton = {
-                TextButton(onClick = { showAddListDialog = false }) {
+                TextButton(
+                    onClick = {
+                        showAddListDialog = false
+                    }
+                ) {
                     Text("Cancelar")
                 }
             }
         )
     }
 
+    // =========================================================
+    // VER LISTAS
+    // =========================================================
+
     if (showListsDialog) {
         AlertDialog(
-            onDismissRequest = { showListsDialog = false },
-            title = { Text("Listas configuradas") },
+            onDismissRequest = {
+                showListsDialog = false
+            },
+
+            title = {
+                Text("Listas configuradas")
+            },
+
             text = {
                 Text(
                     text = if (playlistUrl.isBlank()) {
@@ -843,31 +1234,59 @@ fun IptvScreen() {
                     }
                 )
             },
+
             confirmButton = {
-                TextButton(onClick = { showListsDialog = false }) {
+                TextButton(
+                    onClick = {
+                        showListsDialog = false
+                    }
+                ) {
                     Text("Cerrar")
                 }
             }
         )
     }
 
+    // =========================================================
+    // ELIMINAR LISTA
+    // =========================================================
+
     if (showDeleteDialog) {
         AlertDialog(
-            onDismissRequest = { showDeleteDialog = false },
-            title = { Text("Eliminar lista") },
+            onDismissRequest = {
+                showDeleteDialog = false
+            },
+
+            title = {
+                Text("Eliminar lista")
+            },
+
             text = {
                 Text("Deseas borrar la lista guardada y la URL actual?")
             },
+
             confirmButton = {
                 TextButton(
                     onClick = {
                         showDeleteDialog = false
+
                         scope.launch {
                             dao.deleteAllChannels()
-                            autoSyncPrefs.edit().putBoolean("user_cleared_list", true).apply()
+
+                            autoSyncPrefs.edit()
+                                .putBoolean("user_cleared_list", true)
+                                .apply()
+
                             playlistUrl = ""
                             epgUrl = ""
-                            dao.saveSettings(AppSettingsEntity(lastPlaylistUrl = "", lastEpgUrl = ""))
+
+                            dao.saveSettings(
+                                AppSettingsEntity(
+                                    lastPlaylistUrl = "",
+                                    lastEpgUrl = ""
+                                )
+                            )
+
                             statusMsg = "Lista eliminada."
                         }
                     }
@@ -875,14 +1294,23 @@ fun IptvScreen() {
                     Text("Eliminar")
                 }
             },
+
             dismissButton = {
-                TextButton(onClick = { showDeleteDialog = false }) {
+                TextButton(
+                    onClick = {
+                        showDeleteDialog = false
+                    }
+                ) {
                     Text("Cancelar")
                 }
             }
         )
     }
 }
+
+// =============================================================
+// ADMINISTRADOR DE SERVIDORES
+// =============================================================
 
 @Composable
 private fun ServerManagerDialog(
@@ -898,49 +1326,174 @@ private fun ServerManagerDialog(
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var format by remember { mutableStateOf("AUTO") }
+
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("Servidores remotos") },
+
+        title = {
+            Text("Servidores remotos")
+        },
+
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(520.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("Nombre del servidor") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(url, { url = it }, label = { Text("URL / endpoint") }, placeholder = { Text("https://servidor/lista.m3u") }, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.height(520.dp)
+            ) {
+                OutlinedTextField(
+                    name,
+                    { name = it },
+                    label = { Text("Nombre del servidor") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    url,
+                    { url = it },
+                    label = { Text("URL / endpoint") },
+                    placeholder = {
+                        Text("https://servidor/lista.m3u")
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     listOf("AUTO", "M3U", "JSON").forEach { option ->
-                        androidx.compose.material3.FilterChip(selected = format == option, onClick = { format = option }, label = { Text(option) })
+                        androidx.compose.material3.FilterChip(
+                            selected = format == option,
+                            onClick = {
+                                format = option
+                            },
+                            label = {
+                                Text(option)
+                            }
+                        )
                     }
                 }
-                Button(onClick = { if (name.isNotBlank() && url.startsWith("http")) { onAdd(name.trim(), url.trim(), format); name = ""; url = "" } }, enabled = name.isNotBlank() && url.startsWith("http"), modifier = Modifier.fillMaxWidth()) { Text("Agregar servidor") }
-                Text("Guardados", fontWeight = FontWeight.Bold)
-                androidx.compose.foundation.lazy.LazyColumn(modifier = Modifier.weight(1f)) {
-                    items(servers, key = { it.id }) { server ->
-                        Card(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(server.name, fontWeight = FontWeight.Bold)
-                                Text(server.url, style = MaterialTheme.typography.bodySmall, maxLines = 2)
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Switch(checked = server.enabled, onCheckedChange = { onToggle(server, it) })
-                                    Text(if (server.enabled) "Activo" else "Desactivado")
+
+                Button(
+                    onClick = {
+                        if (name.isNotBlank() && url.startsWith("http")) {
+                            onAdd(
+                                name.trim(),
+                                url.trim(),
+                                format
+                            )
+
+                            name = ""
+                            url = ""
+                        }
+                    },
+                    enabled = name.isNotBlank() && url.startsWith("http"),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Agregar servidor")
+                }
+
+                Text(
+                    "Guardados",
+                    fontWeight = FontWeight.Bold
+                )
+
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(
+                        servers,
+                        key = { it.id }
+                    ) { server ->
+
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    server.name,
+                                    fontWeight = FontWeight.Bold
+                                )
+
+                                Text(
+                                    server.url,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2
+                                )
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Switch(
+                                        checked = server.enabled,
+                                        onCheckedChange = {
+                                            onToggle(server, it)
+                                        }
+                                    )
+
+                                    Text(
+                                        if (server.enabled) {
+                                            "Activo"
+                                        } else {
+                                            "Desactivado"
+                                        }
+                                    )
+
                                     Spacer(Modifier.weight(1f))
-                                    TextButton(onClick = { onTest(server) }) { Text("Probar") }
-                                    TextButton(onClick = { onSync(server) }) { Text("Importar") }
-                                    TextButton(onClick = { onDelete(server) }) { Text("Borrar") }
+
+                                    TextButton(
+                                        onClick = {
+                                            onTest(server)
+                                        }
+                                    ) {
+                                        Text("Probar")
+                                    }
+
+                                    TextButton(
+                                        onClick = {
+                                            onSync(server)
+                                        }
+                                    ) {
+                                        Text("Importar")
+                                    }
+
+                                    TextButton(
+                                        onClick = {
+                                            onDelete(server)
+                                        }
+                                    ) {
+                                        Text("Borrar")
+                                    }
                                 }
                             }
                         }
                     }
                 }
+
                 if (diagnostic.isNotBlank()) {
-                    Text("Diagnóstico", fontWeight = FontWeight.Bold)
+                    Text(
+                        "Diagnóstico",
+                        fontWeight = FontWeight.Bold
+                    )
+
                     Text(
                         diagnostic,
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 10,
-                        modifier = Modifier.height(100.dp).then(Modifier)
+                        modifier = Modifier.height(100.dp)
                     )
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onClose) { Text("Cerrar") } }
+
+        confirmButton = {
+            TextButton(onClick = onClose) {
+                Text("Cerrar")
+            }
+        }
     )
 }
