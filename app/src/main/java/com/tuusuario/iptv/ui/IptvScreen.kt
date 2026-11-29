@@ -1,9 +1,13 @@
-
-@file:OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
+@file:OptIn(
+    ExperimentalMaterial3Api::class,
+    ExperimentalLayoutApi::class,
+    UnstableApi::class
+)
 
 package com.tuusuario.iptv.ui
 
 import android.app.Activity
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -15,6 +19,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,12 +32,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.Close
@@ -52,6 +61,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,12 +77,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -89,6 +102,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
@@ -111,24 +125,22 @@ fun IptvScreen() {
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
-    val db = remember { IptvDatabase.getInstance(context) }
+    val db = remember { IptvDatabase.getInstance(context.applicationContext) }
     val dao = remember { db.iptvDao() }
 
     val autoSyncPrefs = remember {
-        context.getSharedPreferences(
+        context.applicationContext.getSharedPreferences(
             "iptv_auto_sync",
-            android.content.Context.MODE_PRIVATE
+            Context.MODE_PRIVATE
         )
     }
 
     val savedChannels by dao.observeChannels().collectAsState(initial = emptyList())
+    val savedServers by db.serverDao().observeServers().collectAsState(initial = emptyList())
 
     var playlistUrl by remember { mutableStateOf("") }
     var epgUrl by remember { mutableStateOf("") }
-
-    val epgPrograms = remember {
-        mutableStateOf(emptyMap<String, EpgProgram>())
-    }
+    val epgPrograms = remember { mutableStateMapOf<String, EpgProgram>() }
 
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -143,26 +155,27 @@ fun IptvScreen() {
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showServersDialog by remember { mutableStateOf(false) }
 
-    val savedServers by db.serverDao()
-        .observeServers()
-        .collectAsState(initial = emptyList())
-
     var serverDiagnostic by remember { mutableStateOf("") }
-
     var isLoading by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var activeChannel by remember { mutableStateOf<ChannelEntity?>(null) }
     var isFullscreen by remember { mutableStateOf(false) }
-
     var useVlc by remember { mutableStateOf(false) }
+    var hasAttemptedAutoSync by remember { mutableStateOf(false) }
 
     val headerBlue = Color(0xFF0277BD)
     val darkHeaderBlue = Color(0xFF01579B)
 
-    val baseChannels: List<ChannelEntity> = savedChannels
+    val colorScheme = remember(darkTheme) {
+        if (darkTheme) {
+            darkColorScheme(primary = headerBlue)
+        } else {
+            lightColorScheme(primary = headerBlue)
+        }
+    }
 
-    val categories: List<String> = remember(baseChannels) {
-        val dynamicGroups = baseChannels
+    val categories: List<String> = remember(savedChannels) {
+        val dynamicGroups = savedChannels
             .map { it.groupName.trim().uppercase() }
             .filter { it.isNotBlank() && it != "GENERAL" }
             .distinct()
@@ -179,19 +192,54 @@ fun IptvScreen() {
     }
 
     val exoPlayer = remember {
-        IptvPlayerFactory.create(context).apply {
+        IptvPlayerFactory.create(context.applicationContext).apply {
             playWhenReady = true
         }
     }
 
-    // =========================================================
-    // IMPORTAR TEXTO M3U Y GUARDAR EN LA BIBLIOTECA
-    // =========================================================
+    // Instancia única de PlayerView para evitar re-crear superficies entre ventana y fullscreen
+    val exoPlayerView = remember {
+        PlayerView(context).apply {
+            player = exoPlayer
+            useController = true
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+    }
 
-    fun importM3uText(
-        content: String,
-        sourceName: String
-    ) {
+    suspend fun persistImportedChannels(
+        rawChannels: List<ChannelEntity>,
+        newPlaylistUrl: String,
+        newEpgUrl: String
+    ): Int {
+        val favoriteIds = savedChannels
+            .asSequence()
+            .filter { it.isFavorite }
+            .map { it.id }
+            .toSet()
+
+        val merged = rawChannels.map { channel ->
+            channel.copy(isFavorite = channel.id in favoriteIds)
+        }
+
+        dao.deleteNonFavorites()
+        dao.insertChannels(merged)
+        dao.saveSettings(
+            AppSettingsEntity(
+                lastPlaylistUrl = newPlaylistUrl,
+                lastEpgUrl = newEpgUrl
+            )
+        )
+        autoSyncPrefs.edit()
+            .putBoolean("user_cleared_list", false)
+            .apply()
+
+        return merged.size
+    }
+
+    fun importM3uText(content: String, sourceName: String) {
         if (content.isBlank()) {
             statusMsg = "La lista está vacía."
             return
@@ -200,7 +248,6 @@ fun IptvScreen() {
         scope.launch {
             isLoading = true
             statusMsg = "Procesando $sourceName..."
-
             try {
                 val result = withContext(Dispatchers.IO) {
                     RemoteSource.parseText(content)
@@ -210,51 +257,23 @@ fun IptvScreen() {
                     statusMsg = result.message
                     serverDiagnostic = result.bodyPreview
                 } else {
-                    val favoriteIds = savedChannels
-                        .filter { it.isFavorite }
-                        .map { it.id }
-                        .toSet()
-
-                    val imported = result.channels.map { channel ->
-                        channel.copy(
-                            isFavorite = channel.id in favoriteIds
-                        )
-                    }
-
-                    dao.deleteNonFavorites()
-                    dao.insertChannels(imported)
-
-                    // Mantener la URL remota y EPG que ya estaban guardadas.
-                    dao.saveSettings(
-                        AppSettingsEntity(
-                            lastPlaylistUrl = playlistUrl,
-                            lastEpgUrl = epgUrl
-                        )
+                    val count = persistImportedChannels(
+                        rawChannels = result.channels,
+                        newPlaylistUrl = playlistUrl,
+                        newEpgUrl = epgUrl
                     )
-
-                    autoSyncPrefs.edit()
-                        .putBoolean("user_cleared_list", false)
-                        .apply()
-
                     activeChannel = null
                     useVlc = false
                     exoPlayer.stop()
-
-                    statusMsg =
-                        "¡Lista importada! ${imported.size} canales agregados."
+                    statusMsg = "¡Lista importada! $count canales agregados."
                 }
             } catch (e: Exception) {
-                statusMsg =
-                    "Error al importar: ${e.message ?: e.javaClass.simpleName}"
+                statusMsg = "Error al importar: ${e.message ?: e.javaClass.simpleName}"
             } finally {
                 isLoading = false
             }
         }
     }
-
-    // =========================================================
-    // SELECTOR DE ARCHIVOS M3U / M3U8
-    // =========================================================
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -263,163 +282,104 @@ fun IptvScreen() {
             scope.launch {
                 isLoading = true
                 statusMsg = "Leyendo archivo..."
-
                 try {
                     val content = withContext(Dispatchers.IO) {
                         context.contentResolver
                             .openInputStream(uri)
                             ?.bufferedReader(Charsets.UTF_8)
                             ?.use { it.readText() }
-                            ?: throw IllegalStateException(
-                                "No se pudo abrir el archivo"
-                            )
+                            ?: throw IllegalStateException("No se pudo abrir el archivo")
                     }
-
-                    importM3uText(
-                        content = content,
-                        sourceName = "archivo seleccionado"
-                    )
+                    importM3uText(content = content, sourceName = "archivo seleccionado")
                 } catch (e: Exception) {
-                    statusMsg =
-                        "Error al leer archivo: ${e.message ?: "desconocido"}"
+                    statusMsg = "Error al leer archivo: ${e.message ?: "desconocido"}"
                     isLoading = false
                 }
             }
         }
     }
 
-    // =========================================================
-    // IMPORTAR LISTA M3U REMOTA
-    // =========================================================
-
     fun triggerSync(m3u: String, epg: String) {
-        autoSyncPrefs.edit()
-            .putBoolean("user_cleared_list", false)
-            .apply()
+        val cleanM3u = m3u.trim()
+        val cleanEpg = epg.trim()
+        if (cleanM3u.isBlank()) {
+            statusMsg = "Ingresá una URL de lista M3U válida."
+            return
+        }
 
         scope.launch {
             isLoading = true
             statusMsg = "Descargando lista M3U..."
-
             try {
-                val cleanM3u = m3u.trim()
-                val cleanEpg = epg.trim()
-
                 val result = withContext(Dispatchers.IO) {
                     RemoteSource.fetch(cleanM3u, "M3U")
                 }
 
                 if (result.channels.isEmpty()) {
                     statusMsg = result.message
-                    serverDiagnostic =
-                        "${result.message}\n" +
-                        "HTTP: ${result.httpCode}\n" +
-                        "Tipo: ${result.contentType}\n" +
-                        "Vista previa:\n${result.bodyPreview}"
-                } else {
-                    val favIds = savedChannels
-                        .filter { it.isFavorite }
-                        .map { it.id }
-                        .toSet()
-
-                    val imported = result.channels.map { channel ->
-                        channel.copy(
-                            isFavorite = channel.id in favIds
-                        )
+                    serverDiagnostic = buildString {
+                        appendLine(result.message)
+                        appendLine("HTTP: ${result.httpCode}")
+                        appendLine("Tipo: ${result.contentType}")
+                        append("Vista previa:\n${result.bodyPreview}")
                     }
-
-                    dao.deleteNonFavorites()
-                    dao.insertChannels(imported)
-
-                    dao.saveSettings(
-                        AppSettingsEntity(
-                            lastPlaylistUrl = cleanM3u,
-                            lastEpgUrl = cleanEpg
-                        )
+                } else {
+                    val count = persistImportedChannels(
+                        rawChannels = result.channels,
+                        newPlaylistUrl = cleanM3u,
+                        newEpgUrl = cleanEpg
                     )
-
                     playlistUrl = cleanM3u
                     epgUrl = cleanEpg
 
                     if (cleanEpg.isNotBlank()) {
-                        epgPrograms.value = withContext(Dispatchers.IO) {
+                        val programs = withContext(Dispatchers.IO) {
                             XmlTvParser.fetchCurrentPrograms(cleanEpg)
                         }
+                        epgPrograms.clear()
+                        epgPrograms.putAll(programs)
                     }
 
-                    statusMsg =
-                        "¡Listo! ${imported.size} canales importados."
+                    statusMsg = "¡Listo! $count canales importados."
                 }
-
             } catch (e: Exception) {
-                statusMsg =
-                    "Error al importar: ${e.message ?: e.javaClass.simpleName}"
+                statusMsg = "Error al importar: ${e.message ?: e.javaClass.simpleName}"
             } finally {
                 isLoading = false
             }
         }
     }
 
-    // =========================================================
-    // IMPORTAR SERVIDOR REMOTO
-    // =========================================================
-
     fun syncServer(server: ServerEntity) {
-        autoSyncPrefs.edit()
-            .putBoolean("user_cleared_list", false)
-            .apply()
-
         scope.launch {
             isLoading = true
             statusMsg = "Sincronizando ${server.name}..."
             serverDiagnostic = ""
-
             try {
                 val result = withContext(Dispatchers.IO) {
                     RemoteSource.fetch(server.url, server.format)
                 }
 
-                serverDiagnostic =
-                    "${result.message}\n" +
-                    "Tipo: ${result.contentType}\n" +
-                    "Vista previa:\n${result.bodyPreview}"
-
-                if (result.channels.isEmpty()) {
-                    statusMsg =
-                        "Servidor respondió HTTP ${result.httpCode}: ${result.message}"
-                } else {
-                    val favorites = savedChannels
-                        .filter { it.isFavorite }
-                        .map { it.id }
-                        .toSet()
-
-                    val imported = result.channels.map { channel ->
-                        channel.copy(
-                            isFavorite = channel.id in favorites,
-                            serverId = server.id
-                        )
-                    }
-
-                    dao.deleteNonFavorites()
-                    dao.insertChannels(imported)
-
-                    playlistUrl = server.url
-
-                    dao.saveSettings(
-                        AppSettingsEntity(
-                            lastPlaylistUrl = server.url,
-                            lastEpgUrl = epgUrl
-                        )
-                    )
-
-                    statusMsg =
-                        "${server.name}: ${imported.size} canales importados."
+                serverDiagnostic = buildString {
+                    appendLine(result.message)
+                    appendLine("Tipo: ${result.contentType}")
+                    append("Vista previa:\n${result.bodyPreview}")
                 }
 
+                if (result.channels.isEmpty()) {
+                    statusMsg = "Servidor respondió HTTP ${result.httpCode}: ${result.message}"
+                } else {
+                    val tagged = result.channels.map { it.copy(serverId = server.id) }
+                    val count = persistImportedChannels(
+                        rawChannels = tagged,
+                        newPlaylistUrl = server.url,
+                        newEpgUrl = epgUrl
+                    )
+                    playlistUrl = server.url
+                    statusMsg = "${server.name}: $count canales importados."
+                }
             } catch (e: Exception) {
-                serverDiagnostic =
-                    "Error de conexión: ${e.message ?: e.javaClass.simpleName}"
-
+                serverDiagnostic = "Error de conexión: ${e.message ?: e.javaClass.simpleName}"
                 statusMsg = "No se pudo sincronizar ${server.name}."
             } finally {
                 isLoading = false
@@ -427,33 +387,23 @@ fun IptvScreen() {
         }
     }
 
-    // =========================================================
-    // DIAGNÓSTICO DE SERVIDOR
-    // =========================================================
-
     fun diagnoseServer(server: ServerEntity) {
         scope.launch {
             isLoading = true
             serverDiagnostic = "Probando conexión..."
-
             try {
                 val result = withContext(Dispatchers.IO) {
                     RemoteSource.fetch(server.url, server.format)
                 }
 
-                serverDiagnostic =
-                    "${result.message}\n" +
-                    "Tipo: ${result.contentType}\n" +
-                    "Vista previa:\n${result.bodyPreview}"
-
-                statusMsg =
-                    "Diagnóstico: HTTP ${result.httpCode}, " +
-                    "${result.channels.size} canales detectados."
-
+                serverDiagnostic = buildString {
+                    appendLine(result.message)
+                    appendLine("Tipo: ${result.contentType}")
+                    append("Vista previa:\n${result.bodyPreview}")
+                }
+                statusMsg = "Diagnóstico: HTTP ${result.httpCode}, ${result.channels.size} canales detectados."
             } catch (e: Exception) {
-                serverDiagnostic =
-                    "Fallo: ${e.message ?: e.javaClass.simpleName}"
-
+                serverDiagnostic = "Fallo: ${e.message ?: e.javaClass.simpleName}"
                 statusMsg = "No se pudo probar el servidor."
             } finally {
                 isLoading = false
@@ -461,67 +411,48 @@ fun IptvScreen() {
         }
     }
 
-    // =========================================================
-    // SINCRONIZACIÓN AUTOMÁTICA
-    // =========================================================
+    // Cargar configuración inicial una sola vez
+    LaunchedEffect(Unit) {
+        val settings = dao.getSettings()
+        if (settings != null) {
+            playlistUrl = settings.lastPlaylistUrl
+            epgUrl = settings.lastEpgUrl
+            if (settings.lastEpgUrl.isNotBlank()) {
+                runCatching {
+                    val programs = withContext(Dispatchers.IO) {
+                        XmlTvParser.fetchCurrentPrograms(settings.lastEpgUrl)
+                    }
+                    epgPrograms.clear()
+                    epgPrograms.putAll(programs)
+                }
+            }
+        }
+    }
 
-    LaunchedEffect(savedChannels.isEmpty(), savedServers) {
-        val autoSyncBlocked = autoSyncPrefs.getBoolean(
-            "user_cleared_list",
-            false
-        )
-
-        if (savedChannels.isEmpty() && !autoSyncBlocked) {
+    // Auto-sincronización única si no hay canales y el usuario no borró la lista manualmente
+    LaunchedEffect(savedChannels.isEmpty(), savedServers.isNotEmpty(), hasAttemptedAutoSync) {
+        if (hasAttemptedAutoSync) return@LaunchedEffect
+        val autoSyncBlocked = autoSyncPrefs.getBoolean("user_cleared_list", false)
+        if (savedChannels.isEmpty() && !autoSyncBlocked && savedServers.isNotEmpty()) {
+            hasAttemptedAutoSync = true
             savedServers.firstOrNull { it.enabled }?.let { server ->
                 syncServer(server)
             }
         }
     }
 
-    // =========================================================
-    // CONFIGURACIÓN GUARDADA
-    // =========================================================
-
-    LaunchedEffect(Unit) {
-        val settings = dao.getSettings()
-
-        if (settings != null) {
-            playlistUrl = settings.lastPlaylistUrl
-            epgUrl = settings.lastEpgUrl
-
-            if (settings.lastEpgUrl.isNotBlank()) {
-                runCatching {
-                    epgPrograms.value =
-                        XmlTvParser.fetchCurrentPrograms(settings.lastEpgUrl)
-                }
-            }
-        }
-    }
-
-    // =========================================================
-    // PANTALLA COMPLETA
-    // =========================================================
-
+    // Orientación y barras del sistema en pantalla completa
     LaunchedEffect(isFullscreen) {
         activity?.let { act ->
             val window = act.window
-            val controller = WindowCompat.getInsetsController(
-                window,
-                window.decorView
-            )
-
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
             if (isFullscreen) {
-                act.requestedOrientation =
-                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 controller.hide(WindowInsetsCompat.Type.systemBars())
-
                 controller.systemBarsBehavior =
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             } else {
-                act.requestedOrientation =
-                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
         }
@@ -536,131 +467,82 @@ fun IptvScreen() {
         }
     }
 
-    // =========================================================
-    // LIBERAR REPRODUCTOR
-    // =========================================================
-
+    // Liberación de recursos al salir
     DisposableEffect(Unit) {
         onDispose {
-            activity?.requestedOrientation =
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            exoPlayerView.player = null
             exoPlayer.release()
         }
     }
 
-    // =========================================================
-    // EVENTOS EXOPLAYER Y CAMBIO AUTOMÁTICO A VLC
-    // =========================================================
-
+    // Eventos de ExoPlayer con fallback automático a VLC
     DisposableEffect(exoPlayer) {
         val playerListener = object : Player.Listener {
-
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (useVlc) return
-
                 statusMsg = when (playbackState) {
-                    Player.STATE_BUFFERING ->
-                        "ExoPlayer: cargando transmisión..."
-
-                    Player.STATE_READY ->
-                        "ExoPlayer: reproduciendo"
-
-                    Player.STATE_ENDED ->
-                        "Reproducción finalizada"
-
-                    Player.STATE_IDLE ->
-                        statusMsg
-
-                    else ->
-                        statusMsg
+                    Player.STATE_BUFFERING -> "ExoPlayer: cargando transmisión..."
+                    Player.STATE_READY -> "ExoPlayer: reproduciendo"
+                    Player.STATE_ENDED -> "Reproducción finalizada"
+                    else -> statusMsg
                 }
             }
 
-            override fun onPlayerError(
-                error: androidx.media3.common.PlaybackException
-            ) {
+            override fun onPlayerError(error: PlaybackException) {
                 val httpError = IptvPlayerFactory.findHttpError(error)
-
                 val details = if (httpError != null) {
                     IptvPlayerFactory.describeHttpError(httpError)
                 } else {
-                    val causeDetails =
-                        generateSequence(error as Throwable?) { it.cause }
-                            .take(6)
-                            .joinToString(" → ") { cause ->
-                                "${cause.javaClass.simpleName}: " +
-                                "${cause.message ?: "sin detalle"}"
-                            }
-
+                    val causeDetails = generateSequence(error as Throwable?) { it.cause }
+                        .take(6)
+                        .joinToString(" → ") { cause ->
+                            "${cause.javaClass.simpleName}: ${cause.message ?: "sin detalle"}"
+                        }
                     "Error ${error.errorCodeName}. $causeDetails"
                 }
 
                 exoPlayer.pause()
                 useVlc = true
-
-                statusMsg =
-                    "ExoPlayer falló. Probando VLC... ($details)"
+                statusMsg = "ExoPlayer falló. Probando VLC... ($details)"
             }
         }
 
         exoPlayer.addListener(playerListener)
-
         onDispose {
             exoPlayer.removeListener(playerListener)
         }
     }
 
-    // =========================================================
-    // ABRIR CANAL
-    // =========================================================
-
-    LaunchedEffect(activeChannel?.url) {
-        activeChannel?.let { channel ->
-            useVlc = false
-            statusMsg = "Cargando ${channel.name}..."
-
-            try {
-                exoPlayer.stop()
-
-                exoPlayer.setMediaItem(
-                    IptvPlayerFactory.createMediaItem(channel.url)
-                )
-
-                exoPlayer.prepare()
-                exoPlayer.play()
-
-            } catch (e: Exception) {
-                exoPlayer.pause()
-                useVlc = true
-
-                statusMsg =
-                    "ExoPlayer no pudo abrir el canal. Intentando VLC..."
-            }
+    // Reproducir canal activo
+    LaunchedEffect(activeChannel?.id, activeChannel?.url) {
+        val channel = activeChannel ?: return@LaunchedEffect
+        useVlc = false
+        statusMsg = "Cargando ${channel.name}..."
+        try {
+            exoPlayer.stop()
+            exoPlayer.setMediaItem(IptvPlayerFactory.createMediaItem(channel.url))
+            exoPlayer.prepare()
+            exoPlayer.play()
+        } catch (_: Exception) {
+            exoPlayer.pause()
+            useVlc = true
+            statusMsg = "ExoPlayer no pudo abrir el canal. Intentando VLC..."
         }
     }
 
-    // =========================================================
-    // FILTRAR CANALES
-    // =========================================================
-
     val filteredChannels: List<ChannelEntity> = remember(
-        baseChannels,
+        savedChannels,
         selectedTab,
         onlyFavorites,
         searchQuery
     ) {
-        baseChannels.filter { channel ->
-            val matchesFav =
-                !onlyFavorites || channel.isFavorite
-
-            val matchesGroup =
-                selectedTab == "TODOS" ||
+        savedChannels.filter { channel ->
+            val matchesFav = !onlyFavorites || channel.isFavorite
+            val matchesGroup = selectedTab == "TODOS" ||
                 channel.groupName.equals(selectedTab, ignoreCase = true) ||
                 channel.groupName.contains(selectedTab, ignoreCase = true)
-
-            val matchesSearch =
-                searchQuery.isBlank() ||
+            val matchesSearch = searchQuery.isBlank() ||
                 channel.name.contains(searchQuery, ignoreCase = true) ||
                 channel.groupName.contains(searchQuery, ignoreCase = true)
 
@@ -668,561 +550,437 @@ fun IptvScreen() {
         }
     }
 
-    // =========================================================
-    // PANTALLA COMPLETA DEL VIDEO
-    // =========================================================
-
-    if (isFullscreen) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-        ) {
-            if (activeChannel != null && useVlc) {
-                VlcPlayerView(
-                    url = activeChannel!!.url,
-                    modifier = Modifier.fillMaxSize(),
-                    onError = { message ->
-                        statusMsg = message
-                    }
-                )
-            } else {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            player = exoPlayer
-                            useController = true
-
-                            layoutParams = FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            IconButton(
-                onClick = { isFullscreen = false },
+    MaterialTheme(colorScheme = colorScheme) {
+        if (isFullscreen && activeChannel != null) {
+            val currentChannel = activeChannel!!
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(16.dp)
+                    .fillMaxSize()
+                    .background(Color.Black)
             ) {
-                Icon(
-                    imageVector = Icons.Default.FullscreenExit,
-                    contentDescription = "Salir de pantalla completa",
-                    tint = Color.White
-                )
-            }
-        }
+                if (useVlc) {
+                    VlcPlayerView(
+                        url = currentChannel.url,
+                        modifier = Modifier.fillMaxSize(),
+                        onError = { message -> statusMsg = message }
+                    )
+                } else {
+                    AndroidView(
+                        factory = {
+                            (exoPlayerView.parent as? ViewGroup)?.removeView(exoPlayerView)
+                            exoPlayerView
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
 
-        return
-    }
-
-    // =========================================================
-    // MENÚ LATERAL
-    // =========================================================
-
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            ModalDrawerSheet(
-                modifier = Modifier.width(290.dp)
-            ) {
-                Column(
+                IconButton(
+                    onClick = { isFullscreen = false },
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .background(darkHeaderBlue)
-                        .padding(horizontal = 20.dp, vertical = 28.dp)
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.LiveTv,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(44.dp)
+                        imageVector = Icons.Default.FullscreenExit,
+                        contentDescription = "Salir de pantalla completa",
+                        tint = Color.White
                     )
+                }
+            }
+            return@MaterialTheme
+        }
+
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = {
+                ModalDrawerSheet(modifier = Modifier.width(290.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(darkHeaderBlue)
+                            .padding(horizontal = 20.dp, vertical = 28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LiveTv,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "NOVA IPTV",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Reproductor sin anuncios",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.85f)
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    Text(
-                        text = "NOVA IPTV",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-
-                    Text(
-                        text = "Reproductor sin anuncios",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.85f)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                NavigationDrawerItem(
-                    label = { Text("Inicio / Canales") },
-                    selected = !onlyFavorites && selectedTab == "TODOS",
-                    icon = {
-                        Icon(Icons.Default.Home, contentDescription = null)
-                    },
-                    onClick = {
-                        onlyFavorites = false
-                        selectedTab = "TODOS"
-                        scope.launch { drawerState.close() }
-                    }
-                )
-
-                NavigationDrawerItem(
-                    label = { Text("Favoritos") },
-                    selected = onlyFavorites,
-                    icon = {
-                        Icon(Icons.Default.Favorite, contentDescription = null)
-                    },
-                    onClick = {
-                        onlyFavorites = !onlyFavorites
-                        scope.launch { drawerState.close() }
-                    }
-                )
-
-                NavigationDrawerItem(
-                    label = { Text("Agregar lista") },
-                    selected = false,
-                    icon = {
-                        Icon(Icons.Default.AddBox, contentDescription = null)
-                    },
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        showAddListDialog = true
-                    }
-                )
-
-                NavigationDrawerItem(
-                    label = { Text("Servidores remotos") },
-                    selected = false,
-                    icon = {
-                        Icon(Icons.Default.LiveTv, contentDescription = null)
-                    },
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        showServersDialog = true
-                    }
-                )
-
-                NavigationDrawerItem(
-                    label = { Text("Ver listas") },
-                    selected = false,
-                    icon = {
-                        Icon(
-                            Icons.Default.FormatListBulleted,
-                            contentDescription = null
-                        )
-                    },
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        showListsDialog = true
-                    }
-                )
-
-                NavigationDrawerItem(
-                    label = { Text("Eliminar listas") },
-                    selected = false,
-                    icon = {
-                        Icon(Icons.Default.Delete, contentDescription = null)
-                    },
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        showDeleteDialog = true
-                    }
-                )
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 8.dp)
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Modo oscuro",
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-
-                    Switch(
-                        checked = darkTheme,
-                        onCheckedChange = { darkTheme = it }
-                    )
-                }
-            }
-        }
-    ) {
-
-        // =====================================================
-        // PANTALLA PRINCIPAL
-        // =====================================================
-
-        Scaffold(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding(),
-
-            topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = headerBlue,
-                        titleContentColor = Color.White,
-                        navigationIconContentColor = Color.White,
-                        actionIconContentColor = Color.White
-                    ),
-
-                    navigationIcon = {
-                        IconButton(
-                            onClick = {
-                                scope.launch { drawerState.open() }
-                            }
-                        ) {
-                            Icon(
-                                Icons.Default.Menu,
-                                contentDescription = "Menu"
-                            )
+                    NavigationDrawerItem(
+                        label = { Text("Inicio / Canales") },
+                        selected = !onlyFavorites && selectedTab == "TODOS",
+                        icon = { Icon(Icons.Default.Home, contentDescription = null) },
+                        onClick = {
+                            onlyFavorites = false
+                            selectedTab = "TODOS"
+                            scope.launch { drawerState.close() }
                         }
-                    },
+                    )
 
-                    title = {
-                        Text(
-                            text = if (onlyFavorites) {
-                                "Favoritos"
-                            } else {
-                                "Nova IPTV"
-                            },
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-
-                    actions = {
-                        IconButton(
-                            onClick = {
-                                if (playlistUrl.isNotBlank()) {
-                                    triggerSync(playlistUrl, epgUrl)
-                                } else {
-                                    showAddListDialog = true
-                                }
-                            }
-                        ) {
-                            Icon(
-                                Icons.Default.Refresh,
-                                contentDescription = "Actualizar lista"
-                            )
+                    NavigationDrawerItem(
+                        label = { Text("Favoritos") },
+                        selected = onlyFavorites,
+                        icon = { Icon(Icons.Default.Favorite, contentDescription = null) },
+                        onClick = {
+                            onlyFavorites = !onlyFavorites
+                            scope.launch { drawerState.close() }
                         }
+                    )
 
-                        IconButton(
-                            onClick = {
-                                showSearchBar = !showSearchBar
-
-                                if (!showSearchBar) {
-                                    searchQuery = ""
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = if (showSearchBar) {
-                                    Icons.Default.Close
-                                } else {
-                                    Icons.Default.Search
-                                },
-                                contentDescription = "Buscar"
-                            )
+                    NavigationDrawerItem(
+                        label = { Text("Agregar lista") },
+                        selected = false,
+                        icon = { Icon(Icons.Default.AddBox, contentDescription = null) },
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            showAddListDialog = true
                         }
-                    }
-                )
-            }
-        ) { innerPadding ->
+                    )
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
+                    NavigationDrawerItem(
+                        label = { Text("Servidores remotos") },
+                        selected = false,
+                        icon = { Icon(Icons.Default.LiveTv, contentDescription = null) },
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            showServersDialog = true
+                        }
+                    )
 
-                if (activeChannel != null) {
-                    Box(
+                    NavigationDrawerItem(
+                        label = { Text("Ver listas") },
+                        selected = false,
+                        icon = { Icon(Icons.Default.FormatListBulleted, contentDescription = null) },
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            showListsDialog = true
+                        }
+                    )
+
+                    NavigationDrawerItem(
+                        label = { Text("Eliminar listas") },
+                        selected = false,
+                        icon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            showDeleteDialog = true
+                        }
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(210.dp)
-                            .background(Color.Black)
+                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        if (useVlc) {
-                            VlcPlayerView(
-                                url = activeChannel!!.url,
-                                modifier = Modifier.fillMaxSize(),
-                                onError = { message ->
-                                    statusMsg = message
-                                }
-                            )
-                        } else {
-                            AndroidView(
-                                factory = { ctx ->
-                                    PlayerView(ctx).apply {
-                                        player = exoPlayer
-                                        useController = true
-
-                                        layoutParams = FrameLayout.LayoutParams(
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                            ViewGroup.LayoutParams.MATCH_PARENT
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-
-                        val channel = activeChannel!!
-
-                        val program: EpgProgram? =
-                            channel.tvgId?.let { id ->
-                                epgPrograms.value[id]
+                        Text(
+                            text = "Modo oscuro",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Switch(
+                            checked = darkTheme,
+                            onCheckedChange = { darkTheme = it }
+                        )
+                    }
+                }
+            }
+        ) {
+            Scaffold(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding(),
+                topBar = {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = headerBlue,
+                            titleContentColor = Color.White,
+                            navigationIconContentColor = Color.White,
+                            actionIconContentColor = Color.White
+                        ),
+                        navigationIcon = {
+                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                Icon(Icons.Default.Menu, contentDescription = "Menu")
                             }
-
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .background(Color.Black.copy(alpha = 0.55f))
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .fillMaxWidth(0.75f)
-                        ) {
+                        },
+                        title = {
                             Text(
-                                text = channel.name,
-                                color = Color.White,
+                                text = if (onlyFavorites) "Favoritos" else "Nova IPTV",
                                 fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.labelLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        },
+                        actions = {
+                            IconButton(
+                                onClick = {
+                                    if (playlistUrl.isNotBlank()) {
+                                        triggerSync(playlistUrl, epgUrl)
+                                    } else {
+                                        showAddListDialog = true
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Actualizar lista")
+                            }
 
-                            if (program != null && program.title.isNotBlank()) {
+                            IconButton(
+                                onClick = {
+                                    showSearchBar = !showSearchBar
+                                    if (!showSearchBar) searchQuery = ""
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = if (showSearchBar) Icons.Default.Close else Icons.Default.Search,
+                                    contentDescription = "Buscar"
+                                )
+                            }
+                        }
+                    )
+                }
+            ) { innerPadding ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    val currentChannel = activeChannel
+                    if (currentChannel != null) {
+                        val program: EpgProgram? = currentChannel.tvgId?.let { id -> epgPrograms[id] }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(210.dp)
+                                .background(Color.Black)
+                        ) {
+                            if (useVlc) {
+                                VlcPlayerView(
+                                    url = currentChannel.url,
+                                    modifier = Modifier.fillMaxSize(),
+                                    onError = { message -> statusMsg = message }
+                                )
+                            } else {
+                                AndroidView(
+                                    factory = {
+                                        (exoPlayerView.parent as? ViewGroup)?.removeView(exoPlayerView)
+                                        exoPlayerView
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .background(Color.Black.copy(alpha = 0.55f))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .fillMaxWidth(0.75f)
+                            ) {
                                 Text(
-                                    text = "Ahora: ${program.title}",
-                                    color = Color.White.copy(alpha = 0.9f),
-                                    style = MaterialTheme.typography.bodySmall,
+                                    text = currentChannel.name,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelLarge,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (program != null && program.title.isNotBlank()) {
+                                    Text(
+                                        text = "Ahora: ${program.title}",
+                                        color = Color.White.copy(alpha = 0.9f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
-                        }
 
-                        IconButton(
-                            onClick = { isFullscreen = true },
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Fullscreen,
-                                contentDescription = "Pantalla completa",
-                                tint = Color.White
-                            )
-                        }
-                    }
-                }
-
-                if (showSearchBar) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = {
-                            Text("Buscar canal o categoria...")
-                        },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                }
-
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(
-                        horizontal = 10.dp,
-                        vertical = 6.dp
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(categories) { category ->
-                        val isChipSelected =
-                            selectedTab == category && !onlyFavorites
-
-                        Surface(
-                            modifier = Modifier.clickable {
-                                onlyFavorites = false
-                                selectedTab = category
-                            },
-                            shape = RoundedCornerShape(20.dp),
-                            color = if (isChipSelected) {
-                                headerBlue
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
-                            contentColor = if (isChipSelected) {
-                                Color.White
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        ) {
-                            Text(
-                                text = category,
-                                maxLines = 1,
-                                softWrap = false,
-                                fontWeight = if (isChipSelected) {
-                                    FontWeight.Bold
-                                } else {
-                                    FontWeight.Medium
-                                },
-                                style = MaterialTheme.typography.labelLarge,
-                                modifier = Modifier.padding(
-                                    horizontal = 14.dp,
-                                    vertical = 8.dp
+                            IconButton(
+                                onClick = { isFullscreen = true },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Fullscreen,
+                                    contentDescription = "Pantalla completa",
+                                    tint = Color.White
                                 )
-                            )
+                            }
                         }
                     }
-                }
 
-                val currentStatus = statusMsg
-
-                if (currentStatus != null) {
-                    Text(
-                        text = currentStatus,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = headerBlue,
-                        modifier = Modifier.padding(
-                            horizontal = 14.dp,
-                            vertical = 2.dp
-                        )
-                    )
-                }
-
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(
-                        filteredChannels,
-                        key = { it.id }
-                    ) { channel ->
-
-                        val isSelected =
-                            activeChannel?.id == channel.id
-
-                        val nowProgram: EpgProgram? =
-                            channel.tvgId?.let { id ->
-                                epgPrograms.value[id]
-                            }
-
-                        Card(
+                    if (showSearchBar) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Buscar canal o categoria...") },
+                            singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    activeChannel = channel
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(categories) { category ->
+                            val isChipSelected = selectedTab == category && !onlyFavorites
+                            Surface(
+                                modifier = Modifier.clickable {
+                                    onlyFavorites = false
+                                    selectedTab = category
                                 },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isSelected) {
-                                    MaterialTheme.colorScheme.primaryContainer
+                                shape = RoundedCornerShape(20.dp),
+                                color = if (isChipSelected) {
+                                    headerBlue
                                 } else {
                                     MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                contentColor = if (isChipSelected) {
+                                    Color.White
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
                                 }
-                            )
-                        ) {
-                            Column(
+                            ) {
+                                Text(
+                                    text = category,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    fontWeight = if (isChipSelected) FontWeight.Bold else FontWeight.Medium,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    statusMsg?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = headerBlue,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                        )
+                    }
+
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(filteredChannels, key = { it.id }) { channel ->
+                            val isSelected = activeChannel?.id == channel.id
+                            val nowProgram: EpgProgram? = channel.tvgId?.let { id -> epgPrograms[id] }
+
+                            Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(8.dp)
+                                    .clickable { activeChannel = channel },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    }
+                                )
                             ) {
-                                Box(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .aspectRatio(16f / 10f)
-                                        .background(
-                                            color = MaterialTheme.colorScheme.surface,
-                                            shape = RoundedCornerShape(8.dp)
-                                        )
+                                        .padding(8.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.LiveTv,
-                                        contentDescription = null,
-                                        tint = headerBlue,
+                                    Box(
                                         modifier = Modifier
-                                            .size(34.dp)
-                                            .align(Alignment.Center)
-                                    )
-
-                                    IconButton(
-                                        onClick = {
-                                            scope.launch {
-                                                dao.setFavorite(
-                                                    channel.id,
-                                                    !channel.isFavorite
-                                                )
-                                            }
-                                        },
-                                        modifier = Modifier.align(Alignment.TopEnd)
+                                            .fillMaxWidth()
+                                            .aspectRatio(16f / 10f)
+                                            .background(
+                                                color = MaterialTheme.colorScheme.surface,
+                                                shape = RoundedCornerShape(8.dp)
+                                            )
                                     ) {
                                         Icon(
-                                            imageVector = if (channel.isFavorite) {
-                                                Icons.Default.Favorite
-                                            } else {
-                                                Icons.Default.FavoriteBorder
-                                            },
-                                            contentDescription = "Favorito",
-                                            tint = if (channel.isFavorite) {
-                                                Color.Red
-                                            } else {
-                                                Color.Gray
-                                            }
+                                            imageVector = Icons.Default.LiveTv,
+                                            contentDescription = null,
+                                            tint = headerBlue,
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .align(Alignment.Center)
                                         )
+
+                                        IconButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    dao.setFavorite(channel.id, !channel.isFavorite)
+                                                }
+                                            },
+                                            modifier = Modifier.align(Alignment.TopEnd)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (channel.isFavorite) {
+                                                    Icons.Default.Favorite
+                                                } else {
+                                                    Icons.Default.FavoriteBorder
+                                                },
+                                                contentDescription = "Favorito",
+                                                tint = if (channel.isFavorite) Color.Red else Color.Gray
+                                            )
+                                        }
                                     }
-                                }
 
-                                Spacer(modifier = Modifier.height(6.dp))
+                                    Spacer(modifier = Modifier.height(6.dp))
 
-                                Text(
-                                    text = channel.name,
-                                    fontWeight = FontWeight.Bold,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                    Text(
+                                        text = channel.name,
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
 
-                                val subtitle =
-                                    if (nowProgram != null &&
-                                        nowProgram.title.isNotBlank()
-                                    ) {
+                                    val subtitle = if (nowProgram != null && nowProgram.title.isNotBlank()) {
                                         nowProgram.title
                                     } else {
                                         channel.groupName
                                     }
 
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                             }
                         }
                     }
@@ -1231,106 +989,59 @@ fun IptvScreen() {
         }
     }
 
-    // =========================================================
-    // ADMINISTRACIÓN DE SERVIDORES
-    // =========================================================
-
     if (showServersDialog) {
         ServerManagerDialog(
             servers = savedServers,
             diagnostic = serverDiagnostic,
-
             onAdd = { name, url, format ->
                 scope.launch {
                     db.serverDao().insert(
-                        ServerEntity(
-                            name = name,
-                            url = url,
-                            format = format
-                        )
+                        ServerEntity(name = name, url = url, format = format)
                     )
-
                     statusMsg = "Servidor agregado."
                 }
             },
-
             onToggle = { server, enabled ->
                 scope.launch {
-                    db.serverDao().update(
-                        server.copy(enabled = enabled)
-                    )
+                    db.serverDao().update(server.copy(enabled = enabled))
                 }
             },
-
             onDelete = { server ->
                 scope.launch {
                     db.serverDao().delete(server.id)
                 }
             },
-
-            onTest = {
-                diagnoseServer(it)
-            },
-
-            onSync = {
-                syncServer(it)
-            },
-
-            onClose = {
-                showServersDialog = false
-            }
+            onTest = { diagnoseServer(it) },
+            onSync = { syncServer(it) },
+            onClose = { showServersDialog = false }
         )
     }
 
-    // =========================================================
-    // AGREGAR LISTA
-    // =========================================================
-
     if (showAddListDialog) {
         AlertDialog(
-            onDismissRequest = {
-                showAddListDialog = false
-            },
-
-            title = {
-                Text("Agregar lista M3U / EPG")
-            },
-
+            onDismissRequest = { showAddListDialog = false },
+            title = { Text("Agregar lista M3U / EPG") },
             text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = playlistUrl,
-                        onValueChange = {
-                            playlistUrl = it
-                        },
-                        placeholder = {
-                            Text("URL lista .m3u / .m3u8")
-                        },
+                        onValueChange = { playlistUrl = it },
+                        placeholder = { Text("URL lista .m3u / .m3u8") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-
                     OutlinedTextField(
                         value = epgUrl,
-                        onValueChange = {
-                            epgUrl = it
-                        },
-                        placeholder = {
-                            Text("URL guia EPG XMLTV (.xml)")
-                        },
+                        onValueChange = { epgUrl = it },
+                        placeholder = { Text("URL guia EPG XMLTV (.xml)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-
                     HorizontalDivider()
-
                     Text(
                         text = "También podés importar una lista sin URL:",
                         style = MaterialTheme.typography.bodySmall
                     )
-
                     Button(
                         enabled = !isLoading,
                         onClick = {
@@ -1349,7 +1060,6 @@ fun IptvScreen() {
                     ) {
                         Text("📁 Cargar desde archivo M3U")
                     }
-
                     Button(
                         enabled = !isLoading,
                         onClick = {
@@ -1362,7 +1072,6 @@ fun IptvScreen() {
                     }
                 }
             },
-
             confirmButton = {
                 Button(
                     enabled = !isLoading && playlistUrl.isNotBlank(),
@@ -1371,55 +1080,31 @@ fun IptvScreen() {
                         triggerSync(playlistUrl, epgUrl)
                     }
                 ) {
-                    Text(
-                        if (isLoading) "..." else "Guardar URL"
-                    )
+                    Text(if (isLoading) "..." else "Guardar URL")
                 }
             },
-
             dismissButton = {
-                TextButton(
-                    onClick = {
-                        showAddListDialog = false
-                    }
-                ) {
+                TextButton(onClick = { showAddListDialog = false }) {
                     Text("Cancelar")
                 }
             }
         )
     }
 
-    // =========================================================
-    // PEGAR TEXTO M3U
-    // =========================================================
-
     if (showPasteDialog) {
         AlertDialog(
-            onDismissRequest = {
-                showPasteDialog = false
-            },
-
-            title = {
-                Text("Importar lista desde texto")
-            },
-
+            onDismissRequest = { showPasteDialog = false },
+            title = { Text("Importar lista desde texto") },
             text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "Pegá aquí el contenido completo de tu lista M3U.",
                         style = MaterialTheme.typography.bodySmall
                     )
-
                     OutlinedTextField(
                         value = pastedM3uText,
-                        onValueChange = {
-                            pastedM3uText = it
-                        },
-                        placeholder = {
-                            Text("#EXTM3U\n#EXTINF:-1,Canal...")
-                        },
+                        onValueChange = { pastedM3uText = it },
+                        placeholder = { Text("#EXTM3U\n#EXTINF:-1,Canal...") },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(260.dp),
@@ -1428,49 +1113,31 @@ fun IptvScreen() {
                     )
                 }
             },
-
             confirmButton = {
                 Button(
                     enabled = !isLoading && pastedM3uText.isNotBlank(),
                     onClick = {
                         val content = pastedM3uText
+                        pastedM3uText = ""
                         showPasteDialog = false
-                        importM3uText(
-                            content = content,
-                            sourceName = "texto pegado"
-                        )
+                        importM3uText(content = content, sourceName = "texto pegado")
                     }
                 ) {
                     Text("Importar canales")
                 }
             },
-
             dismissButton = {
-                TextButton(
-                    onClick = {
-                        showPasteDialog = false
-                    }
-                ) {
+                TextButton(onClick = { showPasteDialog = false }) {
                     Text("Cancelar")
                 }
             }
         )
     }
 
-    // =========================================================
-    // VER LISTAS
-    // =========================================================
-
     if (showListsDialog) {
         AlertDialog(
-            onDismissRequest = {
-                showListsDialog = false
-            },
-
-            title = {
-                Text("Listas configuradas")
-            },
-
+            onDismissRequest = { showListsDialog = false },
+            title = { Text("Listas configuradas") },
             text = {
                 Text(
                     text = if (playlistUrl.isBlank()) {
@@ -1480,63 +1147,40 @@ fun IptvScreen() {
                     }
                 )
             },
-
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        showListsDialog = false
-                    }
-                ) {
+                TextButton(onClick = { showListsDialog = false }) {
                     Text("Cerrar")
                 }
             }
         )
     }
 
-    // =========================================================
-    // ELIMINAR LISTA
-    // =========================================================
-
     if (showDeleteDialog) {
         AlertDialog(
-            onDismissRequest = {
-                showDeleteDialog = false
-            },
-
-            title = {
-                Text("Eliminar lista")
-            },
-
-            text = {
-                Text("¿Deseas borrar la lista guardada y la URL actual?")
-            },
-
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("Eliminar lista") },
+            text = { Text("¿Deseas borrar la lista guardada y la URL actual?") },
             confirmButton = {
                 TextButton(
                     onClick = {
                         showDeleteDialog = false
-
                         scope.launch {
                             dao.deleteAllChannels()
-
                             autoSyncPrefs.edit()
                                 .putBoolean("user_cleared_list", true)
                                 .apply()
-
                             playlistUrl = ""
                             epgUrl = ""
+                            epgPrograms.clear()
                             activeChannel = null
                             useVlc = false
-
                             exoPlayer.stop()
-
                             dao.saveSettings(
                                 AppSettingsEntity(
                                     lastPlaylistUrl = "",
                                     lastEpgUrl = ""
                                 )
                             )
-
                             statusMsg = "Lista eliminada."
                         }
                     }
@@ -1544,13 +1188,8 @@ fun IptvScreen() {
                     Text("Eliminar")
                 }
             },
-
             dismissButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteDialog = false
-                    }
-                ) {
+                TextButton(onClick = { showDeleteDialog = false }) {
                     Text("Cancelar")
                 }
             }
@@ -1558,10 +1197,7 @@ fun IptvScreen() {
     }
 }
 
-// =============================================================
-// ADMINISTRADOR DE SERVIDORES
-// =============================================================
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ServerManagerDialog(
     servers: List<ServerEntity>,
@@ -1579,82 +1215,57 @@ private fun ServerManagerDialog(
 
     AlertDialog(
         onDismissRequest = onClose,
-
-        title = {
-            Text("Servidores remotos")
-        },
-
+        title = { Text("Servidores remotos") },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.height(520.dp)
             ) {
                 OutlinedTextField(
-                    name,
-                    { name = it },
+                    value = name,
+                    onValueChange = { name = it },
                     label = { Text("Nombre del servidor") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 OutlinedTextField(
-                    url,
-                    { url = it },
+                    value = url,
+                    onValueChange = { url = it },
                     label = { Text("URL / endpoint") },
-                    placeholder = {
-                        Text("https://servidor/lista.m3u")
-                    },
+                    placeholder = { Text("https://servidor/lista.m3u") },
+                    singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("AUTO", "M3U", "JSON").forEach { option ->
-                        androidx.compose.material3.FilterChip(
+                        FilterChip(
                             selected = format == option,
-                            onClick = {
-                                format = option
-                            },
-                            label = {
-                                Text(option)
-                            }
+                            onClick = { format = option },
+                            label = { Text(option) }
                         )
                     }
                 }
 
                 Button(
                     onClick = {
-                        if (name.isNotBlank() && url.startsWith("http")) {
-                            onAdd(
-                                name.trim(),
-                                url.trim(),
-                                format
-                            )
-
+                        if (name.isNotBlank() && url.trim().startsWith("http")) {
+                            onAdd(name.trim(), url.trim(), format)
                             name = ""
                             url = ""
                         }
                     },
-                    enabled = name.isNotBlank() && url.startsWith("http"),
+                    enabled = name.isNotBlank() && url.trim().startsWith("http"),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Agregar servidor")
                 }
 
-                Text(
-                    "Guardados",
-                    fontWeight = FontWeight.Bold
-                )
+                Text("Guardados", fontWeight = FontWeight.Bold)
 
-                androidx.compose.foundation.lazy.LazyColumn(
-                    modifier = Modifier.weight(1f)
-                ) {
-                    items(
-                        servers,
-                        key = { it.id }
-                    ) { server ->
-
+                LazyColumn(modifier = Modifier.weight(1f)) {
+                    items(servers, key = { it.id }) { server ->
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1664,58 +1275,34 @@ private fun ServerManagerDialog(
                                 modifier = Modifier.padding(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(
-                                    server.name,
-                                    fontWeight = FontWeight.Bold
-                                )
-
+                                Text(server.name, fontWeight = FontWeight.Bold)
                                 Text(
                                     server.url,
                                     style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 2
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
 
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Switch(
                                         checked = server.enabled,
-                                        onCheckedChange = {
-                                            onToggle(server, it)
-                                        }
+                                        onCheckedChange = { onToggle(server, it) }
                                     )
-
                                     Text(
-                                        if (server.enabled) {
-                                            "Activo"
-                                        } else {
-                                            "Desactivado"
-                                        }
+                                        if (server.enabled) "Activo" else "Off",
+                                        style = MaterialTheme.typography.bodySmall
                                     )
-
                                     Spacer(Modifier.weight(1f))
-
-                                    TextButton(
-                                        onClick = {
-                                            onTest(server)
-                                        }
-                                    ) {
+                                    TextButton(onClick = { onTest(server) }) {
                                         Text("Probar")
                                     }
-
-                                    TextButton(
-                                        onClick = {
-                                            onSync(server)
-                                        }
-                                    ) {
+                                    TextButton(onClick = { onSync(server) }) {
                                         Text("Importar")
                                     }
-
-                                    TextButton(
-                                        onClick = {
-                                            onDelete(server)
-                                        }
-                                    ) {
+                                    TextButton(onClick = { onDelete(server) }) {
                                         Text("Borrar")
                                     }
                                 }
@@ -1725,21 +1312,17 @@ private fun ServerManagerDialog(
                 }
 
                 if (diagnostic.isNotBlank()) {
+                    Text("Diagnóstico", fontWeight = FontWeight.Bold)
                     Text(
-                        "Diagnóstico",
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Text(
-                        diagnostic,
+                        text = diagnostic,
                         style = MaterialTheme.typography.bodySmall,
-                        maxLines = 10,
-                        modifier = Modifier.height(100.dp)
+                        modifier = Modifier
+                            .height(100.dp)
+                            .verticalScroll(rememberScrollState())
                     )
                 }
             }
         },
-
         confirmButton = {
             TextButton(onClick = onClose) {
                 Text("Cerrar")
