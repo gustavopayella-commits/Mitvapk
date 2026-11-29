@@ -1,4 +1,3 @@
-
 package com.tuusuario.iptv.player
 
 import android.content.Context
@@ -21,7 +20,7 @@ import java.util.Locale
 object IptvPlayerFactory {
 
     private const val USER_AGENT =
-        "VLC/3.0.20 LibVLC/3.0.20"
+        "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
 
     fun normalizeStreamUrl(rawUrl: String): String {
         val value = rawUrl.trim()
@@ -46,15 +45,25 @@ object IptvPlayerFactory {
         }
     }
 
-    fun create(context: Context): ExoPlayer {
+    fun create(
+        context: Context,
+        referer: String? = null
+    ): ExoPlayer {
 
-        val requestHeaders = mapOf(
-            "User-Agent" to USER_AGENT,
-            "Accept" to "*/*",
+        val requestHeaders = mutableMapOf(
+            "Accept" to
+                "application/vnd.apple.mpegurl, application/x-mpegURL, video/mp2t, video/*, */*",
+
             "Accept-Encoding" to "identity",
+
             "Connection" to "keep-alive",
+
             "Icy-MetaData" to "1"
         )
+
+        if (!referer.isNullOrBlank()) {
+            requestHeaders["Referer"] = referer
+        }
 
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(USER_AGENT)
