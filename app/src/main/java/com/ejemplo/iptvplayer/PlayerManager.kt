@@ -55,7 +55,7 @@ object PlayerManager {
             clean.endsWith(".mp4", ignoreCase = true) ->
                 builder.setMimeType(MimeTypes.APPLICATION_MP4)
             looksLikeTs ->
-                builder.setMimeType(MimeTypes.APPLICATION_MP2T)
+                builder.setMimeType("video/mp2t")
         }
         return builder.build()
     }
