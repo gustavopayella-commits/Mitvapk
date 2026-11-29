@@ -1,4 +1,3 @@
-
 @file:OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
 
 package com.tuusuario.iptv.ui
@@ -89,7 +88,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.tuusuario.iptv.data.AppSettingsEntity
 import com.tuusuario.iptv.data.ChannelEntity
@@ -150,6 +148,9 @@ fun IptvScreen() {
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var activeChannel by remember { mutableStateOf<ChannelEntity?>(null) }
     var isFullscreen by remember { mutableStateOf(false) }
+
+    // Motor alternativo VLC
+    var useVlc by remember { mutableStateOf(false) }
 
     val headerBlue = Color(0xFF0277BD)
     val darkHeaderBlue = Color(0xFF01579B)
@@ -441,19 +442,21 @@ fun IptvScreen() {
     }
 
     // =========================================================
-    // EVENTOS DEL REPRODUCTOR
+    // EVENTOS EXOPLAYER Y CAMBIO AUTOMÁTICO A VLC
     // =========================================================
 
     DisposableEffect(exoPlayer) {
         val playerListener = object : Player.Listener {
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (useVlc) return
+
                 statusMsg = when (playbackState) {
                     Player.STATE_BUFFERING ->
-                        "Reproductor: cargando transmisión..."
+                        "ExoPlayer: cargando transmisión..."
 
                     Player.STATE_READY ->
-                        "Reproductor: listo"
+                        "ExoPlayer: reproduciendo"
 
                     Player.STATE_ENDED ->
                         "Reproducción finalizada"
@@ -471,7 +474,7 @@ fun IptvScreen() {
             ) {
                 val httpError = IptvPlayerFactory.findHttpError(error)
 
-                statusMsg = if (httpError != null) {
+                val details = if (httpError != null) {
                     IptvPlayerFactory.describeHttpError(httpError)
                 } else {
                     val causeDetails =
@@ -482,8 +485,17 @@ fun IptvScreen() {
                                 "${cause.message ?: "sin detalle"}"
                             }
 
-                    "Error de reproducción: ${error.errorCodeName}. $causeDetails"
+                    "Error ${error.errorCodeName}. $causeDetails"
                 }
+
+                // Evita que ExoPlayer siga intentando reproducir
+                exoPlayer.pause()
+
+                // Activa VLC automáticamente
+                useVlc = true
+
+                statusMsg =
+                    "ExoPlayer falló. Probando VLC... ($details)"
             }
         }
 
@@ -494,17 +506,31 @@ fun IptvScreen() {
         }
     }
 
+    // =========================================================
+    // ABRIR CANAL
+    // =========================================================
+
     LaunchedEffect(activeChannel?.url) {
         activeChannel?.let { channel ->
+            useVlc = false
+            statusMsg = "Cargando ${channel.name}..."
+
             try {
+                exoPlayer.stop()
+
                 exoPlayer.setMediaItem(
                     IptvPlayerFactory.createMediaItem(channel.url)
                 )
+
                 exoPlayer.prepare()
                 exoPlayer.play()
+
             } catch (e: Exception) {
+                exoPlayer.pause()
+                useVlc = true
+
                 statusMsg =
-                    "No se pudo abrir el canal: ${e.message ?: "URL inválida"}"
+                    "ExoPlayer no pudo abrir el canal. Intentando VLC..."
             }
         }
     }
@@ -547,20 +573,30 @@ fun IptvScreen() {
                 .fillMaxSize()
                 .background(Color.Black)
         ) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        player = exoPlayer
-                        useController = true
-
-                        layoutParams = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
+            if (activeChannel != null && useVlc) {
+                VlcPlayerView(
+                    url = activeChannel!!.url,
+                    modifier = Modifier.fillMaxSize(),
+                    onError = { message ->
+                        statusMsg = message
                     }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+                )
+            } else {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            player = exoPlayer
+                            useController = true
+
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
 
             IconButton(
                 onClick = { isFullscreen = false },
@@ -819,20 +855,30 @@ fun IptvScreen() {
                             .height(210.dp)
                             .background(Color.Black)
                     ) {
-                        AndroidView(
-                            factory = { ctx ->
-                                PlayerView(ctx).apply {
-                                    player = exoPlayer
-                                    useController = true
-
-                                    layoutParams = FrameLayout.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ViewGroup.LayoutParams.MATCH_PARENT
-                                    )
+                        if (useVlc) {
+                            VlcPlayerView(
+                                url = activeChannel!!.url,
+                                modifier = Modifier.fillMaxSize(),
+                                onError = { message ->
+                                    statusMsg = message
                                 }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                            )
+                        } else {
+                            AndroidView(
+                                factory = { ctx ->
+                                    PlayerView(ctx).apply {
+                                        player = exoPlayer
+                                        useController = true
+
+                                        layoutParams = FrameLayout.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
 
                         val channel = activeChannel!!
 
@@ -949,7 +995,7 @@ fun IptvScreen() {
                     }
                 }
 
-                // ESTADO DE IMPORTACIÓN
+                // ESTADO DE IMPORTACIÓN Y REPRODUCCIÓN
 
                 val currentStatus = statusMsg
 
@@ -1279,6 +1325,10 @@ fun IptvScreen() {
 
                             playlistUrl = ""
                             epgUrl = ""
+                            activeChannel = null
+                            useVlc = false
+
+                            exoPlayer.stop()
 
                             dao.saveSettings(
                                 AppSettingsEntity(
