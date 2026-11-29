@@ -19,27 +19,27 @@ import java.util.Locale
 @UnstableApi
 object IptvPlayerFactory {
 
-    private const val USER_AGENT =
+    private const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
+
+    private val SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
+    private val HOST_PORT_REGEX = Regex("^[^/?#]+:\\d+(?:/|$)")
 
     fun normalizeStreamUrl(rawUrl: String): String {
         val value = rawUrl.trim()
-
         if (value.isEmpty()) return value
 
         return when {
-            value.startsWith("http://", true) -> value
-            value.startsWith("https://", true) -> value
+            value.startsWith("http://", ignoreCase = true) ||
+                value.startsWith("https://", ignoreCase = true) -> value
+
             value.startsWith("//") -> "http:$value"
 
-            Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
-                .containsMatchIn(value) -> value
+            SCHEME_REGEX.containsMatchIn(value) -> value
 
-            Regex("^[^/?#]+:\\d+(?:/|$)")
-                .containsMatchIn(value) -> "http://$value"
+            HOST_PORT_REGEX.containsMatchIn(value) -> "http://$value"
 
-            value.substringBefore("/")
-                .contains(".") -> "http://$value"
+            value.substringBefore("/").contains(".") -> "http://$value"
 
             else -> value
         }
@@ -47,54 +47,51 @@ object IptvPlayerFactory {
 
     fun create(
         context: Context,
-        referer: String? = null
+        referer: String? = null,
+        userAgent: String = DEFAULT_USER_AGENT,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 20_000,
+        minLoadRetryCount: Int = 5
     ): ExoPlayer {
+        val appContext = context.applicationContext
 
         val requestHeaders = mutableMapOf(
-            "Accept" to
-                "application/vnd.apple.mpegurl, application/x-mpegURL, video/mp2t, video/*, */*",
-
+            "Accept" to "application/vnd.apple.mpegurl, application/x-mpegURL, video/mp2t, video/*, */*",
             "Accept-Encoding" to "identity",
-
-            "Connection" to "keep-alive",
-
-            "Icy-MetaData" to "1"
-        )
-
-        if (!referer.isNullOrBlank()) {
-            requestHeaders["Referer"] = referer
+            "Connection" to "keep-alive"
+        ).apply {
+            if (!referer.isNullOrBlank()) {
+                put("Referer", referer.trim())
+            }
         }
 
         val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(USER_AGENT)
-            .setConnectTimeoutMs(30000)
-            .setReadTimeoutMs(60000)
+            .setUserAgent(userAgent)
+            .setConnectTimeoutMs(connectTimeoutMs)
+            .setReadTimeoutMs(readTimeoutMs)
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(requestHeaders)
 
-        val dataSourceFactory =
-            DefaultDataSource.Factory(context, httpFactory)
+        val dataSourceFactory = DefaultDataSource.Factory(appContext, httpFactory)
 
-        val mediaSourceFactory =
-            DefaultMediaSourceFactory(dataSourceFactory)
-                .setLoadErrorHandlingPolicy(
-                    DefaultLoadErrorHandlingPolicy(10)
-                )
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(minLoadRetryCount))
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                10000,
-                60000,
-                2500,
-                5000
+                10_000, // minBufferMs
+                60_000, // maxBufferMs
+                2_500,  // bufferForPlaybackMs
+                5_000   // bufferForPlaybackAfterRebufferMs
             )
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        val renderersFactory =
-            DefaultRenderersFactory(context)
-                .setEnableDecoderFallback(true)
+        val renderersFactory = DefaultRenderersFactory(appContext)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setEnableDecoderFallback(true)
 
-        return ExoPlayer.Builder(context, renderersFactory)
+        return ExoPlayer.Builder(appContext, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .build()
@@ -104,35 +101,22 @@ object IptvPlayerFactory {
     }
 
     fun createMediaItem(rawUrl: String): MediaItem {
-
         val normalizedUrl = normalizeStreamUrl(rawUrl)
         val uri = Uri.parse(normalizedUrl)
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)
 
-        require(
-            uri.scheme.equals("http", true) ||
-            uri.scheme.equals("https", true) ||
-            uri.scheme.equals("rtsp", true)
-        ) {
-            "Dirección de transmisión inválida: $rawUrl"
+        require(scheme == "http" || scheme == "https") {
+            "Dirección de transmisión inválida o no soportada por HTTP/HTTPS: $rawUrl"
         }
 
-        val path = (uri.path ?: "")
-            .lowercase(Locale.ROOT)
+        val path = (uri.path ?: "").lowercase(Locale.ROOT)
 
+        // Solo fijamos mimeType cuando la extensión es explícita y estándar;
+        // en URLs sin extensión (como Xtream/M3U con token) dejamos que Media3 infiera el tipo.
         val mimeType = when {
-            path.endsWith(".m3u8") ->
-                MimeTypes.APPLICATION_M3U8
-
-            path.endsWith(".mpd") ->
-                MimeTypes.APPLICATION_MPD
-
-            path.endsWith(".mp4") ||
-            path.endsWith(".m4v") ->
-                MimeTypes.VIDEO_MP4
-
-            path.endsWith(".ts") ->
-                MimeTypes.VIDEO_MP2T
-
+            path.endsWith(".m3u8") -> MimeTypes.APPLICATION_M3U8
+            path.endsWith(".mpd") -> MimeTypes.APPLICATION_MPD
+            path.endsWith(".mp4") || path.endsWith(".m4v") -> MimeTypes.VIDEO_MP4
             else -> null
         }
 
@@ -146,39 +130,27 @@ object IptvPlayerFactory {
             .build()
     }
 
-    fun findHttpError(
-        error: Throwable
-    ): HttpDataSource.InvalidResponseCodeException? {
-
+    fun findHttpError(error: Throwable): HttpDataSource.InvalidResponseCodeException? {
         var current: Throwable? = error
         val seen = HashSet<Throwable>()
 
         while (current != null && seen.add(current)) {
-
-            if (
-                current is
-                HttpDataSource.InvalidResponseCodeException
-            ) {
+            if (current is HttpDataSource.InvalidResponseCodeException) {
                 return current
             }
-
             current = current.cause
         }
 
         return null
     }
 
-    fun describeHttpError(
-        error: HttpDataSource.InvalidResponseCodeException
-    ): String {
-
+    fun describeHttpError(error: HttpDataSource.InvalidResponseCodeException): String {
         val code = error.responseCode
-
         val detail = when (code) {
             400 -> "Solicitud incorrecta."
             401 -> "El servidor requiere autenticación."
             403 -> "El servidor denegó el acceso."
-            404 -> "El canal no existe."
+            404 -> "El canal no existe o cambió de ruta."
             408 -> "Tiempo de espera agotado."
             410 -> "La transmisión fue retirada."
             416 -> "Rango de transmisión rechazado."
@@ -186,7 +158,6 @@ object IptvPlayerFactory {
             in 500..599 -> "Error temporal del servidor."
             else -> "Respuesta HTTP $code."
         }
-
         return "Error HTTP $code: $detail"
     }
 }
