@@ -1,4 +1,3 @@
-Kotlin
 
 package com.tuusuario.iptv.data
 
