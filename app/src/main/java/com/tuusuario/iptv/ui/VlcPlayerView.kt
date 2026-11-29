@@ -1,12 +1,15 @@
+
+
 package com.tuusuario.iptv.ui
 
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
+import android.view.ViewGroup
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
@@ -19,16 +22,18 @@ fun VlcPlayerView(
     modifier: Modifier = Modifier,
     onError: (String) -> Unit
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
 
-    val libVlc = remember {
+    val libVlc = remember(context) {
         LibVLC(
             context,
             arrayListOf(
-                "--network-caching=1500",
-                "--live-caching=1500",
+                "--network-caching=2000",
+                "--live-caching=2000",
                 "--no-drop-late-frames",
-                "--no-skip-frames"
+                "--no-skip-frames",
+                "--avcodec-hw=none",
+                "--no-video-title-show"
             )
         )
     }
@@ -41,42 +46,31 @@ fun VlcPlayerView(
         factory = { ctx ->
             VLCVideoLayout(ctx).apply {
                 setBackgroundColor(android.graphics.Color.BLACK)
-                mediaPlayer.attachViews(this, null, false, false)
+
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+
+                mediaPlayer.attachViews(
+                    this,
+                    null,
+                    false,
+                    false
+                )
             }
         },
         modifier = modifier
     )
 
-    DisposableEffect(mediaPlayer, url) {
-        val handler = Handler(Looper.getMainLooper())
-
+    DisposableEffect(mediaPlayer) {
         val listener = MediaPlayer.EventListener { event ->
             if (event.type == MediaPlayer.Event.EncounteredError) {
-                handler.post {
-                    onError("VLC no pudo reproducir esta transmisión.")
-                }
+                onError("VLC no pudo reproducir el video.")
             }
         }
 
         mediaPlayer.setEventListener(listener)
-
-        try {
-            val media = Media(libVlc, Uri.parse(url)).apply {
-                addOption(":http-user-agent=VLC/3.0.20 LibVLC/3.0.20")
-                addOption(":http-reconnect")
-                addOption(":network-caching=1500")
-                addOption(":live-caching=1500")
-            }
-
-            mediaPlayer.media = media
-            media.release()
-
-            mediaPlayer.play()
-        } catch (e: Exception) {
-            onError(
-                "Error al iniciar VLC: ${e.message ?: "fallo desconocido"}"
-            )
-        }
 
         onDispose {
             mediaPlayer.setEventListener(null)
@@ -84,6 +78,34 @@ fun VlcPlayerView(
             runCatching { mediaPlayer.detachViews() }
             mediaPlayer.release()
             libVlc.release()
+        }
+    }
+
+    LaunchedEffect(url, mediaPlayer) {
+        if (url.isBlank()) return@LaunchedEffect
+
+        try {
+            mediaPlayer.stop()
+
+            val media = Media(
+                libVlc,
+                Uri.parse(url.trim())
+            ).apply {
+                addOption(":http-user-agent=VLC/3.0.20 LibVLC/3.0.20")
+                addOption(":http-reconnect")
+                addOption(":network-caching=2000")
+                addOption(":live-caching=2000")
+            }
+
+            mediaPlayer.media = media
+            media.release()
+
+            mediaPlayer.play()
+
+        } catch (e: Exception) {
+            onError(
+                "Error al iniciar VLC: ${e.message ?: "fallo desconocido"}"
+            )
         }
     }
 }
