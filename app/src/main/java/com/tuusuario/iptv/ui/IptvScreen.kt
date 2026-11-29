@@ -317,8 +317,12 @@ fun IptvScreen() {
                 statusMsg = if (httpError != null) {
                     IptvPlayerFactory.describeHttpError(httpError)
                 } else {
-                    "Error de reproducción: ${error.errorCodeName}. " +
-                        "Probá nuevamente o elegí otro canal."
+                    val causeDetails = generateSequence(error as Throwable?) { it.cause }
+                        .take(6)
+                        .joinToString(" → ") { cause ->
+                            "${cause.javaClass.simpleName}: ${cause.message ?: "sin detalle"}"
+                        }
+                    "Error de reproducción: ${error.errorCodeName}. $causeDetails"
                 }
             }
         }
