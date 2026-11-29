@@ -3,14 +3,30 @@ package com.tuusuario.iptv.parser
 import com.tuusuario.iptv.data.ChannelEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.net.URL
+import java.net.HttpURLConnection\nimport java.net.URL
 import java.security.MessageDigest
 
 object M3uParser {
 
     suspend fun fromUrl(m3uUrl: String): List<ChannelEntity> = withContext(Dispatchers.IO) {
-        val rawText = URL(m3uUrl).readText()
-        parseContent(rawText)
+        val connection = (URL(m3uUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 25_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) MI-TV/2.0")
+            setRequestProperty("Accept", "application/x-mpegURL, audio/x-mpegurl, text/plain, */*")
+        }
+        try {
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("El servidor de la lista respondió HTTP $code")
+            }
+            val rawText = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            parseContent(rawText)
+        } finally {
+            connection.disconnect()
+        }
     }
 
     fun parseContent(content: String): List<ChannelEntity> {
