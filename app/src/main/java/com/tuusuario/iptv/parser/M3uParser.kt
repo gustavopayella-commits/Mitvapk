@@ -3,7 +3,8 @@ package com.tuusuario.iptv.parser
 import com.tuusuario.iptv.data.ChannelEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection\nimport java.net.URL
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.MessageDigest
 
 object M3uParser {
