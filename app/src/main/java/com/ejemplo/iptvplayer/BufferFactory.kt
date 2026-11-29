@@ -8,6 +8,8 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 
 object BufferFactory {
+    private const val BUFFER_SEGMENT_SIZE_BYTES = 64 * 1024 // 64 KB por segmento
+
     @OptIn(UnstableApi::class)
     fun createAdaptiveLoadControl(context: Context): DefaultLoadControl {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
@@ -24,7 +26,7 @@ object BufferFactory {
 
         val allocator = DefaultAllocator(
             true,
-            DefaultLoadControl.DEFAULT_BUFFER_SEGMENT_SIZE
+            BUFFER_SEGMENT_SIZE_BYTES
         )
 
         return DefaultLoadControl.Builder()
