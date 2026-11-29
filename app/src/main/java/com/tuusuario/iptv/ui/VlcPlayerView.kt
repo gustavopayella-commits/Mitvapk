@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
@@ -30,8 +31,8 @@ fun VlcPlayerView(
         LibVLC(
             context,
             arrayListOf(
-                "--network-caching=2000",
-                "--live-caching=2000",
+                "--network-caching=3000",
+                "--live-caching=3000",
                 "--no-drop-late-frames",
                 "--no-skip-frames",
                 "--no-video-title-show"
@@ -55,12 +56,10 @@ fun VlcPlayerView(
         factory = { ctx ->
             VLCVideoLayout(ctx).apply {
                 setBackgroundColor(android.graphics.Color.BLACK)
-
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-
                 videoLayout = this
             }
         },
@@ -72,32 +71,34 @@ fun VlcPlayerView(
         modifier = modifier
     )
 
-    // Conectar primero la superficie de video
     DisposableEffect(mediaPlayer, videoLayout) {
         val layout = videoLayout
+        var active = true
+
+        videoReady = false
 
         if (layout != null) {
-            videoReady = false
-
             layout.post {
+                if (!active) return@post
+
                 try {
                     mediaPlayer.attachViews(
                         layout,
                         null,
                         false,
-                        false
+                        true
                     )
-
                     videoReady = true
                 } catch (e: Exception) {
                     onError(
-                        "No se pudo conectar la imagen: ${e.message}"
+                        "Error conectando la imagen: ${e.message}"
                     )
                 }
             }
         }
 
         onDispose {
+            active = false
             videoReady = false
             runCatching {
                 mediaPlayer.detachViews()
@@ -105,11 +106,12 @@ fun VlcPlayerView(
         }
     }
 
-    // Escuchar errores de VLC
     DisposableEffect(mediaPlayer) {
         val listener = MediaPlayer.EventListener { event ->
-            if (event.type == MediaPlayer.Event.EncounteredError) {
-                onError("VLC no pudo reproducir el video.")
+            when (event.type) {
+                MediaPlayer.Event.EncounteredError -> {
+                    onError("VLC encontró un error al reproducir la señal.")
+                }
             }
         }
 
@@ -118,12 +120,12 @@ fun VlcPlayerView(
         onDispose {
             mediaPlayer.setEventListener(null)
             runCatching { mediaPlayer.stop() }
+            runCatching { mediaPlayer.detachViews() }
             runCatching { mediaPlayer.release() }
             runCatching { libVlc.release() }
         }
     }
 
-    // Reproducir solamente después de conectar la superficie
     LaunchedEffect(url, videoReady) {
         if (!videoReady || url.isBlank()) {
             return@LaunchedEffect
@@ -131,6 +133,7 @@ fun VlcPlayerView(
 
         try {
             mediaPlayer.stop()
+            delay(300)
 
             val media = Media(
                 libVlc,
@@ -138,8 +141,8 @@ fun VlcPlayerView(
             ).apply {
                 addOption(":http-user-agent=VLC/3.0.20 LibVLC/3.0.20")
                 addOption(":http-reconnect")
-                addOption(":network-caching=2000")
-                addOption(":live-caching=2000")
+                addOption(":network-caching=3000")
+                addOption(":live-caching=3000")
             }
 
             mediaPlayer.media = media
