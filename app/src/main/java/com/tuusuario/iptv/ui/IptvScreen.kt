@@ -1,3 +1,4 @@
+
 @file:OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
 
 package com.tuusuario.iptv.ui
@@ -7,6 +8,8 @@ import android.content.pm.ActivityInfo
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -134,6 +137,8 @@ fun IptvScreen() {
     var darkTheme by remember { mutableStateOf(true) }
 
     var showAddListDialog by remember { mutableStateOf(false) }
+    var showPasteDialog by remember { mutableStateOf(false) }
+    var pastedM3uText by remember { mutableStateOf("") }
     var showListsDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showServersDialog by remember { mutableStateOf(false) }
@@ -149,7 +154,6 @@ fun IptvScreen() {
     var activeChannel by remember { mutableStateOf<ChannelEntity?>(null) }
     var isFullscreen by remember { mutableStateOf(false) }
 
-    // Motor alternativo VLC
     var useVlc by remember { mutableStateOf(false) }
 
     val headerBlue = Color(0xFF0277BD)
@@ -181,7 +185,111 @@ fun IptvScreen() {
     }
 
     // =========================================================
-    // IMPORTAR LISTA M3U
+    // IMPORTAR TEXTO M3U Y GUARDAR EN LA BIBLIOTECA
+    // =========================================================
+
+    fun importM3uText(
+        content: String,
+        sourceName: String
+    ) {
+        if (content.isBlank()) {
+            statusMsg = "La lista está vacía."
+            return
+        }
+
+        scope.launch {
+            isLoading = true
+            statusMsg = "Procesando $sourceName..."
+
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    RemoteSource.parseText(content)
+                }
+
+                if (result.channels.isEmpty()) {
+                    statusMsg = result.message
+                    serverDiagnostic = result.bodyPreview
+                } else {
+                    val favoriteIds = savedChannels
+                        .filter { it.isFavorite }
+                        .map { it.id }
+                        .toSet()
+
+                    val imported = result.channels.map { channel ->
+                        channel.copy(
+                            isFavorite = channel.id in favoriteIds
+                        )
+                    }
+
+                    dao.deleteNonFavorites()
+                    dao.insertChannels(imported)
+
+                    // Mantener la URL remota y EPG que ya estaban guardadas.
+                    dao.saveSettings(
+                        AppSettingsEntity(
+                            lastPlaylistUrl = playlistUrl,
+                            lastEpgUrl = epgUrl
+                        )
+                    )
+
+                    autoSyncPrefs.edit()
+                        .putBoolean("user_cleared_list", false)
+                        .apply()
+
+                    activeChannel = null
+                    useVlc = false
+                    exoPlayer.stop()
+
+                    statusMsg =
+                        "¡Lista importada! ${imported.size} canales agregados."
+                }
+            } catch (e: Exception) {
+                statusMsg =
+                    "Error al importar: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                isLoading = false
+            }
+        }
+    }
+
+    // =========================================================
+    // SELECTOR DE ARCHIVOS M3U / M3U8
+    // =========================================================
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                isLoading = true
+                statusMsg = "Leyendo archivo..."
+
+                try {
+                    val content = withContext(Dispatchers.IO) {
+                        context.contentResolver
+                            .openInputStream(uri)
+                            ?.bufferedReader(Charsets.UTF_8)
+                            ?.use { it.readText() }
+                            ?: throw IllegalStateException(
+                                "No se pudo abrir el archivo"
+                            )
+                    }
+
+                    importM3uText(
+                        content = content,
+                        sourceName = "archivo seleccionado"
+                    )
+                } catch (e: Exception) {
+                    statusMsg =
+                        "Error al leer archivo: ${e.message ?: "desconocido"}"
+                    isLoading = false
+                }
+            }
+        }
+    }
+
+    // =========================================================
+    // IMPORTAR LISTA M3U REMOTA
     // =========================================================
 
     fun triggerSync(m3u: String, epg: String) {
@@ -488,10 +596,7 @@ fun IptvScreen() {
                     "Error ${error.errorCodeName}. $causeDetails"
                 }
 
-                // Evita que ExoPlayer siga intentando reproducir
                 exoPlayer.pause()
-
-                // Activa VLC automáticamente
                 useVlc = true
 
                 statusMsg =
@@ -846,8 +951,6 @@ fun IptvScreen() {
                     .padding(innerPadding)
             ) {
 
-                // REPRODUCTOR
-
                 if (activeChannel != null) {
                     Box(
                         modifier = Modifier
@@ -929,8 +1032,6 @@ fun IptvScreen() {
                     }
                 }
 
-                // BUSCADOR
-
                 if (showSearchBar) {
                     OutlinedTextField(
                         value = searchQuery,
@@ -944,8 +1045,6 @@ fun IptvScreen() {
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
-
-                // CATEGORÍAS
 
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -995,8 +1094,6 @@ fun IptvScreen() {
                     }
                 }
 
-                // ESTADO DE IMPORTACIÓN Y REPRODUCCIÓN
-
                 val currentStatus = statusMsg
 
                 if (currentStatus != null) {
@@ -1010,8 +1107,6 @@ fun IptvScreen() {
                         )
                     )
                 }
-
-                // GRILLA DE CANALES
 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
@@ -1228,6 +1323,43 @@ fun IptvScreen() {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    HorizontalDivider()
+
+                    Text(
+                        text = "También podés importar una lista sin URL:",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+
+                    Button(
+                        enabled = !isLoading,
+                        onClick = {
+                            showAddListDialog = false
+                            filePickerLauncher.launch(
+                                arrayOf(
+                                    "application/vnd.apple.mpegurl",
+                                    "audio/x-mpegurl",
+                                    "application/x-mpegURL",
+                                    "text/plain",
+                                    "*/*"
+                                )
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("📁 Cargar desde archivo M3U")
+                    }
+
+                    Button(
+                        enabled = !isLoading,
+                        onClick = {
+                            showAddListDialog = false
+                            showPasteDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("📝 Pegar texto M3U")
+                    }
                 }
             },
 
@@ -1240,7 +1372,7 @@ fun IptvScreen() {
                     }
                 ) {
                     Text(
-                        if (isLoading) "..." else "Guardar"
+                        if (isLoading) "..." else "Guardar URL"
                     )
                 }
             },
@@ -1249,6 +1381,74 @@ fun IptvScreen() {
                 TextButton(
                     onClick = {
                         showAddListDialog = false
+                    }
+                ) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    // =========================================================
+    // PEGAR TEXTO M3U
+    // =========================================================
+
+    if (showPasteDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showPasteDialog = false
+            },
+
+            title = {
+                Text("Importar lista desde texto")
+            },
+
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Pegá aquí el contenido completo de tu lista M3U.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+
+                    OutlinedTextField(
+                        value = pastedM3uText,
+                        onValueChange = {
+                            pastedM3uText = it
+                        },
+                        placeholder = {
+                            Text("#EXTM3U\n#EXTINF:-1,Canal...")
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp),
+                        minLines = 8,
+                        maxLines = 12
+                    )
+                }
+            },
+
+            confirmButton = {
+                Button(
+                    enabled = !isLoading && pastedM3uText.isNotBlank(),
+                    onClick = {
+                        val content = pastedM3uText
+                        showPasteDialog = false
+                        importM3uText(
+                            content = content,
+                            sourceName = "texto pegado"
+                        )
+                    }
+                ) {
+                    Text("Importar canales")
+                }
+            },
+
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showPasteDialog = false
                     }
                 ) {
                     Text("Cancelar")
@@ -1274,9 +1474,9 @@ fun IptvScreen() {
             text = {
                 Text(
                     text = if (playlistUrl.isBlank()) {
-                        "No hay lista remota guardada aun. Usa 'Agregar lista' para cargar tu enlace M3U."
+                        "No hay lista remota guardada aún. Podés cargar un archivo, pegar texto o agregar un enlace M3U."
                     } else {
-                        "Lista activa:\n$playlistUrl"
+                        "Lista remota activa:\n$playlistUrl"
                     }
                 )
             },
@@ -1308,7 +1508,7 @@ fun IptvScreen() {
             },
 
             text = {
-                Text("Deseas borrar la lista guardada y la URL actual?")
+                Text("¿Deseas borrar la lista guardada y la URL actual?")
             },
 
             confirmButton = {
