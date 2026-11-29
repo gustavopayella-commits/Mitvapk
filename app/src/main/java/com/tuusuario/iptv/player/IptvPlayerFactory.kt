@@ -15,21 +15,34 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import java.util.Locale
 
-/**
- * Configuración del reproductor IPTV.
- * Fuerza la identificación HLS cuando la URL termina en .m3u8 y configura
- * HTTP para transmisiones que funcionan en clientes como VLC.
- */
+/** Configuración central del reproductor IPTV. */
 @UnstableApi
 object IptvPlayerFactory {
 
-    private const val USER_AGENT = "VLC/3.0.20 LibVLC/3.0.20"
+    private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
+
+    /**
+     * Normaliza URLs que llegan sin esquema. Ejemplos:
+     * 45.134.141.161:2200/canal/index.m3u8 -> http://45.134.141.161:2200/canal/index.m3u8
+     * //servidor/canal.m3u8 -> http://servidor/canal.m3u8
+     * Las URLs que ya tienen http, https, rtsp, etc. se conservan.
+     */
+    fun normalizeStreamUrl(rawUrl: String): String {
+        val value = rawUrl.trim()
+        if (value.isEmpty()) return value
+
+        return when {
+            value.startsWith("//") -> "http:$value"
+            Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://").containsMatchIn(value) -> value
+            else -> "http://$value"
+        }
+    }
 
     fun create(context: Context): ExoPlayer {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(USER_AGENT)
             .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(20_000)
+            .setReadTimeoutMs(25_000)
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(
                 mapOf(
@@ -40,18 +53,15 @@ object IptvPlayerFactory {
             )
 
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
-
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
-            .setLoadErrorHandlingPolicy(
-                DefaultLoadErrorHandlingPolicy(6)
-            )
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(5))
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                5_000,   // mínimo de búfer
-                30_000,  // máximo de búfer
-                1_500,   // iniciar antes
-                3_000    // reanudar después de un corte
+                5_000,
+                30_000,
+                1_500,
+                3_000
             )
             .build()
 
@@ -65,7 +75,8 @@ object IptvPlayerFactory {
     }
 
     fun createMediaItem(rawUrl: String): MediaItem {
-        val uri = Uri.parse(rawUrl.trim())
+        val normalizedUrl = normalizeStreamUrl(rawUrl)
+        val uri = Uri.parse(normalizedUrl)
         val path = (uri.lastPathSegment ?: uri.path ?: "").lowercase(Locale.ROOT)
 
         val mimeType = when {
@@ -78,20 +89,15 @@ object IptvPlayerFactory {
 
         return MediaItem.Builder()
             .setUri(uri)
-            .apply {
-                if (mimeType != null) setMimeType(mimeType)
-            }
+            .apply { if (mimeType != null) setMimeType(mimeType) }
             .build()
     }
 
     fun findHttpError(error: Throwable): HttpDataSource.InvalidResponseCodeException? {
         var current: Throwable? = error
         val seen = HashSet<Throwable>()
-
         while (current != null && seen.add(current)) {
-            if (current is HttpDataSource.InvalidResponseCodeException) {
-                return current
-            }
+            if (current is HttpDataSource.InvalidResponseCodeException) return current
             current = current.cause
         }
         return null
