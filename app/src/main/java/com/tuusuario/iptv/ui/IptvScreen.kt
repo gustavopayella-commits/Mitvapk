@@ -90,6 +90,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import com.tuusuario.iptv.player.IptvPlayerFactory
 import androidx.media3.ui.PlayerView
 import com.tuusuario.iptv.data.AppSettingsEntity
 import com.tuusuario.iptv.data.ChannelEntity
@@ -159,7 +160,7 @@ fun IptvScreen() {
     }
 
     val exoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
+        IptvPlayerFactory.create(context).apply {
             playWhenReady = true
         }
     }
@@ -312,7 +313,13 @@ fun IptvScreen() {
                 }
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                statusMsg = "Error de reproducción: ${error.errorCodeName}"
+                val httpError = IptvPlayerFactory.findHttpError(error)
+                statusMsg = if (httpError != null) {
+                    IptvPlayerFactory.describeHttpError(httpError)
+                } else {
+                    "Error de reproducción: ${error.errorCodeName}. " +
+                        "Probá nuevamente o elegí otro canal."
+                }
             }
         }
         exoPlayer.addListener(playerListener)
@@ -321,7 +328,7 @@ fun IptvScreen() {
 
     LaunchedEffect(activeChannel?.url) {
         activeChannel?.let { ch ->
-            exoPlayer.setMediaItem(MediaItem.fromUri(ch.url))
+            exoPlayer.setMediaItem(IptvPlayerFactory.createMediaItem(ch.url))
             exoPlayer.prepare()
             exoPlayer.play()
         }
