@@ -93,4 +93,10 @@ abstract class IptvDatabase : RoomDatabase() {
                     IptvDatabase::class.java,
                     "nova_iptv.db"
                 )
-                    .addMigrations(MIGRATION_1
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
+            }
+        }
+    }
+}
