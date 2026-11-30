@@ -1,3 +1,4 @@
+
 package com.pampatv.app.player
 
 import android.content.Context
@@ -12,7 +13,13 @@ class PlayerManager(
     private var fallbackActive = false
     private var current: Channel? = null
 
-    val vlc: VLCPlayerEngine = VLCPlayerEngine(appContext)
+    // VLC se inicializa solamente cuando realmente se necesita.
+    private val vlcDelegate = lazy(LazyThreadSafetyMode.NONE) {
+        VLCPlayerEngine(appContext)
+    }
+
+    val vlc: VLCPlayerEngine
+        get() = vlcDelegate.value
 
     val exo: ExoPlayerEngine = ExoPlayerEngine(appContext) { error ->
         val channel = current
@@ -20,20 +27,22 @@ class PlayerManager(
         if (channel != null && !fallbackActive) {
             fallbackActive = true
 
-            exoStopSafely()
+            try {
+                exo.player.stop()
+            } catch (_: Exception) {
+            }
 
-            vlc.play(
-                channel.url,
-                channel.userAgent,
-                channel.referer
-            )
-
-            onUseVlc(true)
+            try {
+                vlc.play(
+                    channel.url,
+                    channel.userAgent,
+                    channel.referer
+                )
+                onUseVlc(true)
+            } catch (e: Exception) {
+                onUseVlc(false)
+            }
         }
-    }
-
-    private fun exoStopSafely() {
-        exo.player.stop()
     }
 
     fun play(channel: Channel) {
@@ -42,12 +51,28 @@ class PlayerManager(
 
         onUseVlc(false)
 
-        vlc.player.stop()
+        // No inicializar VLC para detenerlo si todavía no se utilizó.
+        if (vlcDelegate.isInitialized()) {
+            try {
+                vlc.player.stop()
+            } catch (_: Exception) {
+            }
+        }
+
         exo.play(channel)
     }
 
     fun release() {
-        exo.release()
-        vlc.release()
+        try {
+            exo.release()
+        } catch (_: Exception) {
+        }
+
+        if (vlcDelegate.isInitialized()) {
+            try {
+                vlc.release()
+            } catch (_: Exception) {
+            }
+        }
     }
 }
