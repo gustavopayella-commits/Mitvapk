@@ -21,10 +21,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.videolan.libvlc.LibVLC
-import org.videolan.libvlc.Media
-import org.videolan.libvlc.MediaPlayer
-import org.videolan.libvlc.util.VLCVideoLayout
 import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
@@ -35,12 +31,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var urlInput: EditText
     private lateinit var status: TextView
     private var exo: ExoPlayer? = null
-    private var vlc: LibVLC? = null
-    private var vlcPlayer: MediaPlayer? = null
-    private var vlcLayout: VLCVideoLayout? = null
     private var channels: List<Channel> = emptyList()
     private var currentChannel: Channel? = null
-    private var usingVlc = false
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -49,7 +41,7 @@ class MainActivity : AppCompatActivity() {
         window.statusBarColor = Color.rgb(8, 13, 24)
         window.navigationBarColor = Color.rgb(8, 13, 24)
         buildUi()
-        // ExoPlayer se crea al iniciar la reproducción, no durante el arranque.
+        initExo()
     }
 
     private fun buildUi() {
@@ -101,26 +93,25 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
     }
 
-    private fun ensureExo(): Boolean {
-        if (exo != null) return true
-        return try {
-            val loadControl = DefaultLoadControl.Builder()
-                .setBufferDurationsMs(1000, 15000, 1000, 2000)
-                .build()
-            val player = ExoPlayer.Builder(this)
-                .setLoadControl(loadControl)
-                .build()
+    private fun initExo() {
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(1000, 20000, 1000, 1500).build()
+        exo = ExoPlayer.Builder(this).setLoadControl(loadControl).build().also { player ->
             playerView.player = player
             player.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_BUFFERING && currentChannel != null) {
+                        status.text = "Conectando: ${currentChannel?.name}"
+                    } else if (playbackState == Player.STATE_READY && currentChannel != null) {
+                        status.text = "Reproduciendo: ${currentChannel?.name}"
+                    }
+                }
+
                 override fun onPlayerError(error: PlaybackException) {
-                    currentChannel?.let { if (!usingVlc) playWithVlc(it) }
+                    val detail = error.cause?.message ?: error.message ?: "formato o enlace no compatible"
+                    status.text = "No se pudo reproducir ${currentChannel?.name ?: "el canal"}: $detail"
                 }
             })
-            exo = player
-            true
-        } catch (e: Exception) {
-            status.text = "No se pudo iniciar el reproductor: ${e.message ?: "error interno"}"
-            false
         }
     }
 
@@ -164,60 +155,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun play(channel: Channel) {
-        currentChannel = channel; usingVlc = false
-        status.text = "Reproduciendo: ${channel.name}"
-        stopVlc()
+        currentChannel = channel
+        status.text = "Conectando: ${channel.name}"
         playerView.visibility = View.VISIBLE
         val headers = mutableMapOf("User-Agent" to (channel.userAgent ?: "PampaTV/1.0 (Android)"))
         channel.referer?.let { headers["Referer"] = it }
-        if (!ensureExo()) {
-            playWithVlc(channel)
-            return
-        }
         try {
             val dataSource = OkHttpDataSource.Factory(OkHttpClient.Builder().followRedirects(true).build())
                 .setDefaultRequestProperties(headers)
             val source = DefaultMediaSourceFactory(this).setDataSourceFactory(dataSource)
+            exo?.stop()
             exo?.setMediaSource(source.createMediaSource(MediaItem.fromUri(Uri.parse(channel.url))))
             exo?.prepare()
             exo?.playWhenReady = true
-        } catch (_: Exception) { playWithVlc(channel) }
-    }
-
-    private fun playWithVlc(channel: Channel) {
-        usingVlc = true; status.text = "Cambiando al motor VLC: ${channel.name}"
-        exo?.stop(); playerView.visibility = View.GONE
-        try {
-            if (vlc == null) {
-                vlc = LibVLC(this, arrayListOf("--network-caching=500", "--avcodec-hw=any"))
-                vlcPlayer = MediaPlayer(vlc)
-                vlcLayout = VLCVideoLayout(this)
-                playerFrame.addView(vlcLayout, FrameLayout.LayoutParams(-1, -1))
-                vlcPlayer?.attachViews(vlcLayout!!, null, false, false)
-            }
-            val media = Media(vlc, Uri.parse(channel.url))
-            media.addOption(":network-caching=500")
-            media.addOption(":http-user-agent=${channel.userAgent ?: "PampaTV/1.0"}")
-            channel.referer?.let { media.addOption(":http-referrer=$it") }
-            vlcPlayer?.media = media
-            media.release()
-            vlcPlayer?.play()
         } catch (e: Exception) {
-            status.text = "No se pudo reproducir: ${e.message ?: "formato no compatible"}"
+            status.text = "Error al iniciar ${channel.name}: ${e.message ?: "enlace inválido"}"
         }
     }
 
-    private fun stopVlc() {
-        try { vlcPlayer?.stop() } catch (_: Exception) {}
-        playerFrame.removeView(vlcLayout)
+    override fun onStop() {
+        exo?.pause()
+        super.onStop()
     }
 
-    override fun onStop() { super.onStop(); exo?.pause(); vlcPlayer?.pause() }
-
     override fun onDestroy() {
-        if (::playerView.isInitialized) playerView.player = null
+        playerView.player = null
         exo?.release()
-        vlcPlayer?.detachViews(); vlcPlayer?.release(); vlc?.release()
+        exo = null
         super.onDestroy()
     }
 }
