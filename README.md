@@ -1,23 +1,23 @@
-# NOVA IPTV PREMIUM
+# PampaTV
 
-Proyecto Android nativo Kotlin + Jetpack Compose + Media3.
+Proyecto Android Kotlin + Jetpack Compose para teléfonos y Android TV / TV Box.
 
-## Incluido
-- Reproductor Media3 con HLS y reproducción progresiva de formatos soportados por Android.
-- HTTP/HTTPS, incluyendo URL con IP y puerto (cleartext habilitado en el manifiesto).
-- Caché persistente LRU de hasta 512 MiB para datos multimedia compatibles.
+## Funciones incluidas en esta base
 - Importación de listas M3U/M3U8 desde almacenamiento.
-- Cliente Xtream Codes para obtener canales en vivo.
-- Parser XMLTV básico para importar guía EPG.
-- Favoritos, búsqueda y filtrado por categoría.
-- Workflow GitHub Actions para APK Release.
+- Conexión Xtream Codes (get.php M3U).
+- Lectura de metadatos M3U: nombre, logo, grupo, User-Agent y Referer.
+- Reproducción principal con AndroidX Media3 / ExoPlayer.
+- Fallback automático a libVLC ante errores reportados por ExoPlayer.
+- Base Room para persistencia de canales y favoritos (DAO preparado).
+- Parser XMLTV básico incluido.
+- Reconexión manual y pantalla de reproducción integrada.
+- HTTP en claro habilitado para servidores IPTV HTTP.
 
 ## Compilar
-Abrir el repositorio en GitHub y ejecutar Actions > NOVA IPTV PREMIUM APK.
-Artefacto: `NOVA-IPTV-PREMIUM-APK`.
+Abrir Actions en GitHub y ejecutar `PampaTV Android APK`, o subir cambios a `main`.
+El artefacto se publica como `PampaTV-APK`.
 
-## Nota sobre códecs
-Media3 usa los decodificadores disponibles en Android. La compatibilidad real depende del dispositivo y del stream. El módulo FFmpeg de Media3 requiere compilar e integrar su extensión nativa; no se declara una dependencia Maven ficticia. La app no puede reproducir un códec que no esté disponible en el dispositivo o en el motor integrado.
+## Importante
+La guía EPG XMLTV está preparada a nivel de parser, pero todavía no hay una pantalla de programación vinculada a una fuente EPG en esta primera base. La lista M3U se importa a memoria; el repositorio Xtream guarda los canales en Room. Para producción conviene completar sincronización Room para ambos flujos, filtros de favoritos, EPG por canal y pruebas con las URLs reales del proveedor.
 
-## Nota sobre caché y transmisiones en vivo
-La caché LRU almacena datos multimedia que Media3 pueda cachear, pero no reemplaza el buffer de reproducción. En flujos en vivo, el comportamiento y el espacio usado dependen del protocolo, servidor y segmentos disponibles.
+Usá únicamente listas y credenciales de servicios para los que tengas autorización.
