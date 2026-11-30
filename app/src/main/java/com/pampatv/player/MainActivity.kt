@@ -69,7 +69,7 @@ class MainActivity : AppCompatActivity() {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         urlInput = EditText(this).apply {
             hint = "Pegá la URL de tu lista M3U"; setHintTextColor(Color.GRAY)
-            setTextColor(Color.WHITE); textSize = 13f; singleLine = true
+            setTextColor(Color.WHITE); textSize = 13f; setSingleLine(true)
             setPadding(dp(12), 0, dp(8), 0); setBackgroundColor(Color.rgb(25, 36, 54))
         }
         row.addView(urlInput, LinearLayout.LayoutParams(0, dp(48), 1f))
