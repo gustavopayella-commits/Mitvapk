@@ -63,6 +63,7 @@ dependencies {
 
     // Media3 - reproductor principal
     val media3 = "1.5.1"
+
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
@@ -72,11 +73,12 @@ dependencies {
     // VLC - reproductor alternativo
     implementation("org.videolan.android:libvlc-all:3.7.8")
 
-    // Conexiones HTTP
+    // OkHttp
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
-    // Base de datos Room
-    val room = "2.6.1"
+    // Room - base de datos
+    val room = "2.8.5"
+
     implementation("androidx.room:room-runtime:$room")
     implementation("androidx.room:room-ktx:$room")
     ksp("androidx.room:room-compiler:$room")
