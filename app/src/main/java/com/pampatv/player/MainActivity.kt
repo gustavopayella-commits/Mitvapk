@@ -49,7 +49,7 @@ class MainActivity : AppCompatActivity() {
         window.statusBarColor = Color.rgb(8, 13, 24)
         window.navigationBarColor = Color.rgb(8, 13, 24)
         buildUi()
-        initExo()
+        // ExoPlayer se crea al iniciar la reproducción, no durante el arranque.
     }
 
     private fun buildUi() {
@@ -101,16 +101,26 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
     }
 
-    private fun initExo() {
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(500, 15000, 500, 1000).build()
-        exo = ExoPlayer.Builder(this).setLoadControl(loadControl).build().also { player ->
+    private fun ensureExo(): Boolean {
+        if (exo != null) return true
+        return try {
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(1000, 15000, 1000, 2000)
+                .build()
+            val player = ExoPlayer.Builder(this)
+                .setLoadControl(loadControl)
+                .build()
             playerView.player = player
             player.addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
                     currentChannel?.let { if (!usingVlc) playWithVlc(it) }
                 }
             })
+            exo = player
+            true
+        } catch (e: Exception) {
+            status.text = "No se pudo iniciar el reproductor: ${e.message ?: "error interno"}"
+            false
         }
     }
 
@@ -160,6 +170,10 @@ class MainActivity : AppCompatActivity() {
         playerView.visibility = View.VISIBLE
         val headers = mutableMapOf("User-Agent" to (channel.userAgent ?: "PampaTV/1.0 (Android)"))
         channel.referer?.let { headers["Referer"] = it }
+        if (!ensureExo()) {
+            playWithVlc(channel)
+            return
+        }
         try {
             val dataSource = OkHttpDataSource.Factory(OkHttpClient.Builder().followRedirects(true).build())
                 .setDefaultRequestProperties(headers)
@@ -201,7 +215,7 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() { super.onStop(); exo?.pause(); vlcPlayer?.pause() }
 
     override fun onDestroy() {
-        playerView.player = null
+        if (::playerView.isInitialized) playerView.player = null
         exo?.release()
         vlcPlayer?.detachViews(); vlcPlayer?.release(); vlc?.release()
         super.onDestroy()
