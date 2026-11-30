@@ -20,14 +20,14 @@ class ExoPlayerEngine(
     init {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                500,
-                15_000,
-                500,
-                1_000
+                1000,
+                15000,
+                1000,
+                2000
             )
             .build()
 
-        player = ExoPlayer.Builder(context)
+        player = ExoPlayer.Builder(context.applicationContext)
             .setLoadControl(loadControl)
             .build()
 
@@ -39,6 +39,15 @@ class ExoPlayerEngine(
     }
 
     fun play(channel: Channel) {
+        val streamUrl = channel.url.trim()
+
+        require(
+            streamUrl.startsWith("http://", true) ||
+            streamUrl.startsWith("https://", true)
+        ) {
+            "La dirección del canal no es válida."
+        }
+
         val headers = mutableMapOf(
             "User-Agent" to channel.userAgent.ifBlank {
                 "PampaTV/1.0"
@@ -51,31 +60,35 @@ class ExoPlayerEngine(
 
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15000)
+            .setReadTimeoutMs(30000)
             .setDefaultRequestProperties(headers)
 
         val sourceFactory = DefaultMediaSourceFactory(httpFactory)
 
-        val mime = when {
-            channel.url.contains(".m3u8", ignoreCase = true) ->
-                MimeTypes.APPLICATION_M3U8
+        val cleanUrl = streamUrl
+            .substringBefore("?")
+            .substringBefore("#")
 
-            channel.url.contains(".mpd", ignoreCase = true) ->
-                MimeTypes.APPLICATION_MPD
+        val mediaBuilder = MediaItem.Builder()
+            .setUri(streamUrl)
 
-            channel.url.contains(".ts", ignoreCase = true) ->
-                MimeTypes.VIDEO_MP2T
+        when {
+            cleanUrl.endsWith(".m3u8", true) ->
+                mediaBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
 
-            else ->
-                MimeTypes.VIDEO_MP2T
+            cleanUrl.endsWith(".mpd", true) ->
+                mediaBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+
+            cleanUrl.endsWith(".ts", true) ->
+                mediaBuilder.setMimeType(MimeTypes.VIDEO_MP2T)
         }
 
-        val mediaItem = MediaItem.Builder()
-            .setUri(channel.url)
-            .setMimeType(mime)
-            .build()
+        player.stop()
+        player.clearMediaItems()
 
         player.setMediaSource(
-            sourceFactory.createMediaSource(mediaItem)
+            sourceFactory.createMediaSource(mediaBuilder.build())
         )
 
         player.prepare()
