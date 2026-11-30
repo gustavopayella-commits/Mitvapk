@@ -1,9 +1,12 @@
-
 package com.pampatv.app.player
 
 import android.content.Context
 import com.pampatv.app.data.model.Channel
 
+/**
+ * Mantiene los motores de reproducción sin inicializarlos durante el arranque.
+ * ExoPlayer y VLC se crean únicamente cuando el usuario intenta reproducir un canal.
+ */
 class PlayerManager(
     context: Context,
     private val onUseVlc: (Boolean) -> Unit
@@ -13,7 +16,6 @@ class PlayerManager(
     private var fallbackActive = false
     private var current: Channel? = null
 
-    // VLC se inicializa solamente cuando realmente se necesita.
     private val vlcDelegate = lazy(LazyThreadSafetyMode.NONE) {
         VLCPlayerEngine(appContext)
     }
@@ -21,37 +23,35 @@ class PlayerManager(
     val vlc: VLCPlayerEngine
         get() = vlcDelegate.value
 
-    val exo: ExoPlayerEngine = ExoPlayerEngine(appContext) { error ->
-        val channel = current
+    private val exoDelegate = lazy(LazyThreadSafetyMode.NONE) {
+        ExoPlayerEngine(appContext) {
+            val channel = current
+            if (channel != null && !fallbackActive) {
+                fallbackActive = true
 
-        if (channel != null && !fallbackActive) {
-            fallbackActive = true
+                try {
+                    exo.player.stop()
+                } catch (_: Exception) {
+                }
 
-            try {
-                exo.player.stop()
-            } catch (_: Exception) {
-            }
-
-            try {
-                vlc.play(
-                    channel.url,
-                    channel.userAgent,
-                    channel.referer
-                )
-                onUseVlc(true)
-            } catch (e: Exception) {
-                onUseVlc(false)
+                try {
+                    vlc.play(channel.url, channel.userAgent, channel.referer)
+                    onUseVlc(true)
+                } catch (_: Exception) {
+                    onUseVlc(false)
+                }
             }
         }
     }
 
+    val exo: ExoPlayerEngine
+        get() = exoDelegate.value
+
     fun play(channel: Channel) {
         current = channel
         fallbackActive = false
-
         onUseVlc(false)
 
-        // No inicializar VLC para detenerlo si todavía no se utilizó.
         if (vlcDelegate.isInitialized()) {
             try {
                 vlc.player.stop()
@@ -63,9 +63,11 @@ class PlayerManager(
     }
 
     fun release() {
-        try {
-            exo.release()
-        } catch (_: Exception) {
+        if (exoDelegate.isInitialized()) {
+            try {
+                exo.release()
+            } catch (_: Exception) {
+            }
         }
 
         if (vlcDelegate.isInitialized()) {
